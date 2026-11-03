@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.wifi
 
+import asia.nana7mi.arirang.hook.caller.Callers
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import java.util.Collections
@@ -96,7 +97,9 @@ internal class WifiServiceHooks {
         candidateMethods
             .filter { it.returnsList() }
             .forEach { method ->
-                HookBridge.hookMethod(method, WifiConfig.scanResults.after { config ->
+                HookBridge.hookMethod(method, WifiConfig.scanResults.after(
+                    where = { _, _ -> Callers.isSpoofableCaller() }
+                ) { config ->
                     method.wrapScanResults(spoofedScanResults(config))?.let { result = it }
                     HookLog.d(HookLog.Module.WIFI, "spoof ScanRequestProxy.getScanResults via ${method.signature()}")
                 })
@@ -134,7 +137,9 @@ internal class WifiServiceHooks {
         candidateMethods.forEach { method ->
             when {
                 method.name == "getConnectionInfo" && method.returnsWifiInfo() -> {
-                    HookBridge.hookMethod(method, WifiConfig.identity.after { config ->
+                    HookBridge.hookMethod(method, WifiConfig.identity.after(
+                        where = { _, _ -> Callers.isSpoofableCaller() }
+                    ) { config ->
                         if (isRedactedWifiInfo(result)) return@after
                         spoofedWifiInfo(config, result)?.let { result = it }
                         HookLog.d(HookLog.Module.WIFI, "spoof getConnectionInfo via ${method.signature()}")
@@ -143,7 +148,9 @@ internal class WifiServiceHooks {
                 }
 
                 method.name == "getScanResults" && method.returnsScanResults() -> {
-                    HookBridge.hookMethod(method, WifiConfig.scanResults.after { config ->
+                    HookBridge.hookMethod(method, WifiConfig.scanResults.after(
+                        where = { _, _ -> Callers.isSpoofableCaller() }
+                    ) { config ->
                         if (!containsVisibleScanResults(result)) return@after
                         method.wrapScanResults(spoofedScanResults(config))?.let { result = it }
                         HookLog.d(HookLog.Module.WIFI, "spoof getScanResults via ${method.signature()}")
@@ -152,7 +159,9 @@ internal class WifiServiceHooks {
                 }
 
                 method.name == "getDhcpInfo" && method.returnType.name == "android.net.DhcpInfo" -> {
-                    HookBridge.hookMethod(method, WifiConfig.identity.after { config ->
+                    HookBridge.hookMethod(method, WifiConfig.identity.after(
+                        where = { _, _ -> Callers.isSpoofableCaller() }
+                    ) { config ->
                         result = spoofedDhcpInfo(config)
                         HookLog.d(HookLog.Module.WIFI, "spoof getDhcpInfo via ${method.signature()}")
                     })

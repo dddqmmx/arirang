@@ -22,7 +22,7 @@ class SubmoduleConfigFilesTest {
         val requiredKeys = setOf(
             "version", "enabled",
             "globalConfigVersion",
-            "deviceInfoEnabled", "devicePresetId",
+            "deviceInfoEnabled", "devicePresetId", "deviceInfoConfigVersion",
             "buildBrand", "buildManufacturer", "buildModel", "buildDevice",
             "buildProduct", "buildBoard", "buildHardware", "buildDisplay",
             "buildHost", "buildId", "buildTags", "buildType", "buildUser",
@@ -302,6 +302,7 @@ class SubmoduleConfigFilesTest {
             .put("globalConfigVersion", 1L)
             .put("deviceInfoEnabled", deviceEnabled)
             .put("devicePresetId", "")
+            .put("deviceInfoConfigVersion", 1L)
             .put("buildBrand", "google")
             .put("buildManufacturer", "Google")
             .put("buildModel", "Pixel")

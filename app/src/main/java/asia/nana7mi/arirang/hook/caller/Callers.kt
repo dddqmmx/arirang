@@ -1,6 +1,8 @@
 package asia.nana7mi.arirang.hook.caller
 
 import android.location.LocationManager
+import android.os.Binder
+import android.os.Process
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.util.callNoArg
@@ -49,6 +51,55 @@ internal object Callers {
      * fail-closed. The two are not interchangeable, and are spelled differently on purpose.
      */
     fun isPlatform(uid: Int): Boolean = Math.floorMod(uid, PER_USER_RANGE) < FIRST_APPLICATION_UID
+
+    /**
+     * Packages that are part of the system's own UI rather than third-party apps.
+     *
+     * A spoof's point is to hide the device's identity from *apps*. The Settings app and SystemUI
+     * are how the user inspects the device, so they must keep seeing the real value — a spoofed
+     * SSID or carrier there reads as the device lying to its own owner. Unlike [isPlatform] these
+     * run in their own uid, so they are named rather than inferred.
+     */
+    private val SYSTEM_SURFACE_PACKAGES = setOf(
+        "com.android.settings",
+        "com.android.systemui",
+        "com.android.shell",
+    )
+
+    /**
+     * Whether [uid] is the system's own UI or shell, which a spoof must leave alone.
+     *
+     * Resolves the uid through [packagesFor], so it costs a Binder round-trip on first sight of
+     * a uid and nothing after. A uid that cannot be resolved yet is not exempt: failing to
+     * identify the caller must not open the real value to an app.
+     */
+    fun isSystemSurface(uid: Int): Boolean =
+        packagesFor(uid).any { it in SYSTEM_SURFACE_PACKAGES }
+
+    /**
+     * The predicate every identity rewrite is gated on: run for an app, leave the platform and
+     * the system's own UI alone.
+     */
+    fun isSpoofableCaller(uid: Int): Boolean =
+        uid >= 0 && !isPlatform(uid) && !isSystemSurface(uid)
+
+    /**
+     * [isSpoofableCaller] for the transaction being handled now.
+     *
+     * Wi-Fi, connectivity and telephony rewriting runs in system_server or the Wi-Fi/phone
+     * processes, where a call that arrived from app code still reports that app's uid — and a
+     * framework-internal call reports the hosting process's own. One uid can cover several
+     * packages (a shared uid), so any of them counting as a system surface exempts the call.
+     */
+    fun isSpoofableCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        // The hosting process itself is never a client; it is the code doing the hiding.
+        if (callingUid == Process.myUid()) return false
+        // No transaction in flight: the caller is not an app, and resolving uid 0 would ask
+        // PackageManager for a bogus uid on every framework-internal call.
+        if (callingUid == Process.INVALID_UID || callingUid <= 0) return false
+        return isSpoofableCaller(callingUid)
+    }
 
     private val packagesByUid = ConcurrentHashMap<Int, List<String>>()
 

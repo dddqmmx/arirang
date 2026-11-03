@@ -7,4 +7,16 @@ inline constexpr const char *kModuleVersion = "@ARIRANG_MODULE_VERSION@";
 inline constexpr const char *kConfigPathDe = "@ARIRANG_CONFIG_PATH_DE@";
 inline constexpr const char *kConfigPathCe = "@ARIRANG_CONFIG_PATH_CE@";
 
+// Runtime-status directories.
+//
+// The app-side directory sits beside config.json so the app can read it with
+// its own uid; the spool is a root-owned tmpfs the privileged native producers
+// (system_server, com.android.phone) and the DRM hook can write, drained by the
+// shell relay and by the Xposed module in the same process. See
+// submodule/doc/status_design.md for why the app directory is not writable by
+// those processes (DAC + SELinux MLS).
+inline constexpr const char *kStatusDirDe = "@ARIRANG_STATUS_DIR_DE@";
+inline constexpr const char *kStatusDirCe = "@ARIRANG_STATUS_DIR_CE@";
+inline constexpr const char *kStatusSpoolDir = "/dev/.arirang-status";
+
 } // namespace arirang

@@ -1,13 +1,12 @@
 #include "vtable_hook.hpp"
 
 #include "logging.hpp"
+#include "path_utils.hpp"
+#include "proc_maps.hpp"
 #include "symbol_resolver.hpp"
 
-#include <cerrno>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <mutex>
 #include <string>
 #include <sys/mman.h>
@@ -23,101 +22,12 @@ namespace {
 
 constexpr size_t kPointerSize = sizeof(void *);
 
-struct MapEntry {
-    uintptr_t start = 0;
-    uintptr_t end = 0;
-    bool readable = false;
-    bool writable = false;
-    bool executable = false;
-    bool private_mapping = false;
-    int protection = 0;
-    std::string path;
-};
-
 struct ScanStats {
     size_t scanned = 0;
     size_t patched = 0;
 };
 
 std::mutex g_patch_mutex;
-
-bool path_matches(const char *full, const char *needle) {
-    if (full == nullptr || needle == nullptr) return false;
-    if (std::strcmp(full, needle) == 0) return true;
-
-    const char *full_base = std::strrchr(full, '/');
-    const char *needle_base = std::strrchr(needle, '/');
-    full_base = full_base ? full_base + 1 : full;
-    needle_base = needle_base ? needle_base + 1 : needle;
-    return std::strcmp(full_base, needle_base) == 0;
-}
-
-const char *trim_leading_space(const char *text) {
-    while (*text == ' ' || *text == '\t') {
-        ++text;
-    }
-
-    return text;
-}
-
-bool parse_maps_line(const char *line, MapEntry *out) {
-    unsigned long long start = 0;
-    unsigned long long end = 0;
-    unsigned long long offset = 0;
-    unsigned long long inode = 0;
-    char perms[8] = {};
-    char dev[32] = {};
-    char path_buf[512] = {};
-    const int matched = std::sscanf(
-        line, "%llx-%llx %7s %llx %31s %llu %511[^\n]",
-        &start, &end, perms, &offset, dev, &inode, path_buf);
-    if (matched < 3) return false;
-
-    MapEntry entry;
-    entry.start = static_cast<uintptr_t>(start);
-    entry.end = static_cast<uintptr_t>(end);
-    entry.readable = perms[0] == 'r';
-    entry.writable = perms[1] == 'w';
-    entry.executable = perms[2] == 'x';
-    entry.private_mapping = perms[3] == 'p';
-    entry.protection = (entry.readable ? PROT_READ : 0) |
-                       (entry.writable ? PROT_WRITE : 0) |
-                       (entry.executable ? PROT_EXEC : 0);
-    if (entry.start >= entry.end) return false;
-    if (matched >= 7) {
-        entry.path = trim_leading_space(path_buf);
-    }
-
-    *out = entry;
-    return true;
-}
-
-std::vector<MapEntry> read_self_maps() {
-    std::vector<MapEntry> out;
-    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        log_warn(std::string("vtable_hook: cannot open /proc/self/maps: ") +
-                 std::strerror(errno));
-        return out;
-    }
-
-    FILE *file = fdopen(fd, "r");
-    if (file == nullptr) {
-        log_warn(std::string("vtable_hook: fdopen /proc/self/maps failed: ") +
-                 std::strerror(errno));
-        close(fd);
-        return out;
-    }
-
-    char line[1024];
-    while (std::fgets(line, sizeof(line), file) != nullptr) {
-        MapEntry entry;
-        if (parse_maps_line(line, &entry)) out.push_back(entry);
-    }
-
-    std::fclose(file);
-    return out;
-}
 
 bool set_page_protection(uintptr_t addr, int protection) {
     const long page_size = sysconf(_SC_PAGESIZE);
@@ -132,13 +42,13 @@ bool address_range_fits(uintptr_t addr, size_t size) {
     return addr <= UINTPTR_MAX - size;
 }
 
-bool address_range_in_map(uintptr_t addr, size_t size, const MapEntry &entry) {
+bool address_range_in_map(uintptr_t addr, size_t size, const MemoryRegion &entry) {
     if (!address_range_fits(addr, size)) return false;
 
     return addr >= entry.start && addr + size <= entry.end;
 }
 
-bool address_range_readable(uintptr_t addr, size_t size, const std::vector<MapEntry> &maps) {
+bool address_range_readable(uintptr_t addr, size_t size, const std::vector<MemoryRegion> &maps) {
     for (const auto &entry : maps) {
         if (entry.readable && address_range_in_map(addr, size, entry)) return true;
     }
@@ -146,7 +56,7 @@ bool address_range_readable(uintptr_t addr, size_t size, const std::vector<MapEn
     return false;
 }
 
-bool address_in_executable_region(uintptr_t addr, const std::vector<MapEntry> &maps) {
+bool address_in_executable_region(uintptr_t addr, const std::vector<MemoryRegion> &maps) {
     for (const auto &entry : maps) {
         if (entry.executable && addr >= entry.start && addr < entry.end) return true;
     }
@@ -154,7 +64,7 @@ bool address_in_executable_region(uintptr_t addr, const std::vector<MapEntry> &m
     return false;
 }
 
-bool is_library_data_map(const MapEntry &entry, const char *library_path) {
+bool is_library_data_map(const MemoryRegion &entry, const char *library_path) {
     if (!path_matches(entry.path.c_str(), library_path)) return false;
 
     // vtable / method table 通常在 .data.rel.ro 或 .data：可读、不可执行。
@@ -195,7 +105,7 @@ uintptr_t relative_slot_destination(uintptr_t slot) {
                : slot + static_cast<uint32_t>(rel);
 }
 
-bool looks_like_relative_vtable_slot(uintptr_t slot, const std::vector<MapEntry> &maps) {
+bool looks_like_relative_vtable_slot(uintptr_t slot, const std::vector<MemoryRegion> &maps) {
     const intptr_t deltas[] = {-4, 4, -8, 8};
 
     // relative vtable 的每个 slot 是“slot 地址 + int32 偏移”。单个 rel32
@@ -216,7 +126,7 @@ uintptr_t absolute_slot_value(uintptr_t slot) {
         __atomic_load_n(reinterpret_cast<void **>(slot), __ATOMIC_ACQUIRE));
 }
 
-bool looks_like_absolute_vtable_slot(uintptr_t slot, const std::vector<MapEntry> &maps) {
+bool looks_like_absolute_vtable_slot(uintptr_t slot, const std::vector<MemoryRegion> &maps) {
     const intptr_t deltas[] = {
         -static_cast<intptr_t>(kPointerSize),
         static_cast<intptr_t>(kPointerSize),
@@ -234,7 +144,7 @@ bool looks_like_absolute_vtable_slot(uintptr_t slot, const std::vector<MapEntry>
     return false;
 }
 
-bool make_slot_writable_if_needed(const MapEntry &entry, uintptr_t addr, const char *kind) {
+bool make_slot_writable_if_needed(const MemoryRegion &entry, uintptr_t addr, const char *kind) {
     if (entry.writable) return true;
     if (set_page_protection(addr, entry.protection | PROT_WRITE)) return true;
 
@@ -243,7 +153,7 @@ bool make_slot_writable_if_needed(const MapEntry &entry, uintptr_t addr, const c
     return false;
 }
 
-bool restore_slot_protection_if_needed(const MapEntry &entry, uintptr_t addr) {
+bool restore_slot_protection_if_needed(const MemoryRegion &entry, uintptr_t addr) {
     return entry.writable || set_page_protection(addr, entry.protection);
 }
 
@@ -262,10 +172,10 @@ VtablePatch make_absolute_patch(void *slot,
 }
 
 bool patch_absolute_slot(uintptr_t addr,
-                         const MapEntry &entry,
+                         const MemoryRegion &entry,
                          const ResolvedSymbol &symbol,
                          void *hook,
-                         const std::vector<MapEntry> &maps,
+                         const std::vector<MemoryRegion> &maps,
                          std::vector<VtablePatch> *out_patches) {
     auto *slot = reinterpret_cast<void **>(addr);
     void *const value = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
@@ -301,10 +211,10 @@ bool patch_absolute_slot(uintptr_t addr,
     return true;
 }
 
-ScanStats scan_absolute_slots_in_entry(const MapEntry &entry,
+ScanStats scan_absolute_slots_in_entry(const MemoryRegion &entry,
                                        const ResolvedSymbol &symbol,
                                        void *hook,
-                                       const std::vector<MapEntry> &maps,
+                                       const std::vector<MemoryRegion> &maps,
                                        std::vector<VtablePatch> *out_patches) {
     ScanStats stats;
     const uintptr_t scan_start = align_up(entry.start, kPointerSize);
@@ -320,7 +230,7 @@ ScanStats scan_absolute_slots_in_entry(const MapEntry &entry,
 
 bool relative_slot_matches(uintptr_t addr,
                            uintptr_t target,
-                           const std::vector<MapEntry> &maps) {
+                           const std::vector<MemoryRegion> &maps) {
     if (relative_slot_destination(addr) != target) return false;
 
     return looks_like_relative_vtable_slot(addr, maps);
@@ -357,10 +267,10 @@ VtablePatch make_relative_patch(uintptr_t addr,
 }
 
 bool patch_relative_slot(uintptr_t addr,
-                         const MapEntry &entry,
+                         const MemoryRegion &entry,
                          const ResolvedSymbol &symbol,
                          uintptr_t hook_addr,
-                         const std::vector<MapEntry> &maps,
+                         const std::vector<MemoryRegion> &maps,
                          std::vector<VtablePatch> *out_patches) {
     const uintptr_t target = reinterpret_cast<uintptr_t>(symbol.address);
     if (!relative_slot_matches(addr, target, maps)) return false;
@@ -398,10 +308,10 @@ bool patch_relative_slot(uintptr_t addr,
     return true;
 }
 
-size_t scan_relative_slots_in_entry(const MapEntry &entry,
+size_t scan_relative_slots_in_entry(const MemoryRegion &entry,
                                     const ResolvedSymbol &symbol,
                                     uintptr_t hook_addr,
-                                    const std::vector<MapEntry> &maps,
+                                    const std::vector<MemoryRegion> &maps,
                                     std::vector<VtablePatch> *out_patches) {
     size_t patched = 0;
     const uintptr_t scan_start = align_up(entry.start, sizeof(int32_t));
@@ -417,7 +327,7 @@ size_t scan_relative_slots_in_entry(const MapEntry &entry,
 ScanStats scan_absolute_for_symbol(const ResolvedSymbol &symbol,
                                    const char *library_path,
                                    void *hook,
-                                   const std::vector<MapEntry> &maps,
+                                   const std::vector<MemoryRegion> &maps,
                                    std::vector<VtablePatch> *out_patches) {
     ScanStats total;
     for (const auto &entry : maps) {
@@ -435,7 +345,7 @@ ScanStats scan_absolute_for_symbol(const ResolvedSymbol &symbol,
 size_t scan_relative_for_symbol(const ResolvedSymbol &symbol,
                                 const char *library_path,
                                 uintptr_t hook_addr,
-                                const std::vector<MapEntry> &maps,
+                                const std::vector<MemoryRegion> &maps,
                                 std::vector<VtablePatch> *out_patches) {
     size_t patched = 0;
     for (const auto &entry : maps) {

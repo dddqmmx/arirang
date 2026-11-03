@@ -34,9 +34,8 @@ internal fun AdvancedSettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var restrictHotSwitching by remember {
-        mutableStateOf(GlobalConfigPrefs.loadConfig(context).restrictHotSwitching)
-    }
+    val initial = remember { GlobalConfigPrefs.loadConfig(context) }
+    var restrictHotSwitching by remember { mutableStateOf(initial.restrictHotSwitching) }
 
     LazyColumn(
         modifier = Modifier
@@ -74,7 +73,12 @@ internal fun AdvancedSettingsScreen(
                     icon = Icons.Default.Terminal,
                     checked = restrictHotSwitching,
                     onCheckedChange = { checked ->
-                        if (GlobalConfigPrefs.saveConfig(context, GlobalConfigPrefs.Config(checked))) {
+                        if (
+                            GlobalConfigPrefs.saveConfig(
+                                context,
+                                GlobalConfigPrefs.Config(restrictHotSwitching = checked)
+                            )
+                        ) {
                             restrictHotSwitching = checked
                             Toast.makeText(context, R.string.save_success, Toast.LENGTH_SHORT).show()
                         }

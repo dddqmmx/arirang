@@ -23,9 +23,20 @@ data class DevicePreset(
 object DevicePresetCatalog {
     const val CUSTOM_ID = "custom"
 
+    /**
+     * Pixel 8 Pro on Android 16, the last release of that branch for husky.
+     *
+     * Every value comes from the OTA Google publishes for this exact build
+     * (`husky-ota-cp1a.260505.005-581f4501.zip`): the fingerprint, id and
+     * incremental from `ro.system.build.fingerprint` and the OTA metadata, the
+     * host from `ro.build.host`, and `date.utc` from `ro.build.date.utc` —
+     * which is `Build.TIME` in milliseconds here. `display` is
+     * `ro.build.display.id`, not the `ro.build.description` string a user build
+     * also carries; Android spells those differently.
+     */
     private val defaultPreset = DevicePreset(
-        id = "pixel_8_pro_ap2a_240805_005",
-        label = "Google Pixel 8 Pro (AP2A.240805.005)",
+        id = "pixel_8_pro_cp1a_260505_005",
+        label = "Google Pixel 8 Pro (CP1A.260505.005)",
         brand = "google",
         manufacturer = "Google",
         model = "Pixel 8 Pro",
@@ -33,18 +44,40 @@ object DevicePresetCatalog {
         product = "husky",
         board = "husky",
         hardware = "husky",
-        display = "husky-user 14 AP2A.240805.005 12025142 release-keys",
-        host = "android-build",
-        buildId = "AP2A.240805.005",
+        display = "CP1A.260505.005",
+        host = "184aed4401b2",
+        buildId = "CP1A.260505.005",
         tags = "release-keys",
         type = "user",
         user = "android-build",
-        fingerprint = "google/husky/husky:14/AP2A.240805.005/12025142:user/release-keys",
-        time = 1724191800000L
+        fingerprint = "google/husky/husky:16/CP1A.260505.005/15081906:user/release-keys",
+        time = 1774392233000L
     )
 
     val ALL: List<DevicePreset> = listOf(
         defaultPreset,
+        // The previous default. Kept in the list so a config that selected it
+        // still resolves to a label instead of reading as "Custom", and so the
+        // older release stays one tap away.
+        DevicePreset(
+            id = "pixel_8_pro_ap2a_240805_005",
+            label = "Google Pixel 8 Pro (AP2A.240805.005)",
+            brand = "google",
+            manufacturer = "Google",
+            model = "Pixel 8 Pro",
+            device = "husky",
+            product = "husky",
+            board = "husky",
+            hardware = "husky",
+            display = "husky-user 14 AP2A.240805.005 12025142 release-keys",
+            host = "android-build",
+            buildId = "AP2A.240805.005",
+            tags = "release-keys",
+            type = "user",
+            user = "android-build",
+            fingerprint = "google/husky/husky:14/AP2A.240805.005/12025142:user/release-keys",
+            time = 1724191800000L
+        ),
         DevicePreset(
             id = "pixel_8_ap2a_240805_005",
             label = "Google Pixel 8 (AP2A.240805.005)",

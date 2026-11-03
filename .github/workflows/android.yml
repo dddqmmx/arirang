@@ -35,7 +35,7 @@ jobs:
           "$SDKMANAGER" --install "ndk;23.1.7779620"
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest :submodule:hostTests
 
       - name: Build with Gradle
         run: ./gradlew :app:assembleDebug :app:assembleRelease :selfcheck:assembleDebug :selfcheck:assembleRelease :submodule:packageModule

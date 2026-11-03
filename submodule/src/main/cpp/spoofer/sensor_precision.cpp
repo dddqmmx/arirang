@@ -1,13 +1,12 @@
 #include "sensor_precision.hpp"
 
+#include "hook/inline_hook.hpp"
 #include "logging.hpp"
 #include "runtime_config.hpp"
+#include "sensor_policy.hpp"
 #include "sensor_shared_state.hpp"
-#include "submodule_config.hpp"
-#include "hook/inline_hook.hpp"
 
 #include <cerrno>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <dlfcn.h>
@@ -54,24 +53,6 @@ constexpr size_t kMaxSensorEventsPerBatch = 4096;
 using SendObjectsFn = ssize_t (*)(void *tube, const void *events, size_t count, size_t object_size);
 void *s_orig_send_objects = nullptr;
 
-int precision_level_for_type(const SubmoduleConfig &config, int32_t type) {
-    for (const auto &rule : config.sensor_precision_rules) {
-        if (rule.type == type) return rule.level;
-    }
-    return 0;
-}
-
-// level: 1 = 1 decimal place, 2 = 2 decimal places, 3 = integer only.
-float round_to_level(float value, int level) {
-    if (!std::isfinite(value)) return value;
-    switch (level) {
-        case 1: return static_cast<float>(std::round(static_cast<double>(value) * 10.0) / 10.0);
-        case 2: return static_cast<float>(std::round(static_cast<double>(value) * 100.0) / 100.0);
-        case 3: return std::roundf(value);
-        default: return value;
-    }
-}
-
 ssize_t hook_send_objects(void *tube, const void *events, size_t count, size_t object_size) {
     const auto original = reinterpret_cast<SendObjectsFn>(
         __atomic_load_n(&s_orig_send_objects, __ATOMIC_ACQUIRE));
@@ -92,9 +73,9 @@ ssize_t hook_send_objects(void *tube, const void *events, size_t count, size_t o
                     // Only the first three float channels are rounded. That covers
                     // accelerometer/gyro/magnetic/vector-style sensors while keeping
                     // event metadata, timestamps, and flags unchanged.
-                    event.data[0] = round_to_level(event.data[0], level);
-                    event.data[1] = round_to_level(event.data[1], level);
-                    event.data[2] = round_to_level(event.data[2], level);
+                    event.data[0] = round_sensor_value(event.data[0], level);
+                    event.data[1] = round_sensor_value(event.data[1], level);
+                    event.data[2] = round_sensor_value(event.data[2], level);
                 }
                 return original(tube, sanitized.data(), count, object_size);
             } catch (const std::bad_alloc &) {
@@ -107,17 +88,17 @@ ssize_t hook_send_objects(void *tube, const void *events, size_t count, size_t o
 
 } // namespace
 
-void install_send_objects_hook(void *libsensor) {
-    if (__atomic_load_n(&s_orig_send_objects, __ATOMIC_ACQUIRE) != nullptr) return;
+bool install_send_objects_hook(void *libsensor) {
+    if (__atomic_load_n(&s_orig_send_objects, __ATOMIC_ACQUIRE) != nullptr) return true;
     if (libsensor == nullptr) {
         log_warn("sensor_spoofer: libsensor handle null, skipping precision hook");
-        return;
+        return false;
     }
 
     void *send_objects = dlsym(libsensor, "_ZN7android7BitTube11sendObjectsERKNS_2spIS0_EEPKvmm");
     if (send_objects == nullptr) {
         log_warn("sensor_spoofer: failed to resolve BitTube::sendObjects, precision disabled");
-        return;
+        return false;
     }
 
     log_info("sensor_spoofer: resolved BitTube::sendObjects");
@@ -125,10 +106,11 @@ void install_send_objects_hook(void *libsensor) {
     if (!inline_hook_branch(send_objects, reinterpret_cast<void *>(hook_send_objects),
                             &s_orig_send_objects)) {
         log_warn("sensor_spoofer: failed to inline-hook BitTube::sendObjects");
-        return;
+        return false;
     }
 
     log_info("sensor_spoofer: installed BitTube::sendObjects hook for precision reduction");
+    return true;
 }
 
 } // namespace arirang

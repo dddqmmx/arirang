@@ -170,6 +170,7 @@ val moduleLibrarySources = listOf(
     "common.sh",
     "resetprop.sh",
     "staging.sh",
+    "status.sh",
     "vendor_bind.sh",
     "widevine.sh"
 )
@@ -181,6 +182,7 @@ val packagedModuleFiles = setOf(
     "lib/common.sh",
     "lib/resetprop.sh",
     "lib/staging.sh",
+    "lib/status.sh",
     "lib/vendor_bind.sh",
     "lib/widevine.sh",
     "zygisk/arm64-v8a.so",
@@ -491,4 +493,60 @@ val installKernelSuNextAndReboot by tasks.registering(Exec::class) {
             privilegedShellCommand(installShellCommand(reboot = true, forcedRootMethod = "ksu"))
         ))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Host-side unit tests for the native module.
+//
+// The Android build cross-compiles for arm64 and cannot run anything on the
+// machine that produced it. Everything worth unit-testing in this module is
+// pure (config parsing, the rule engines, the AArch64 encoders, the companion
+// wire format), so those translation units are compiled a second time for the
+// host by tests/CMakeLists.txt and driven by the harness in tests/harness.cpp.
+//
+// A plain C++ compiler and CMake are all that is required -- no NDK, no device.
+// ---------------------------------------------------------------------------
+val hostTestDir = layout.buildDirectory.dir("host-tests")
+val hostTestRunner = hostTestDir.map { it.file("arirang_native_tests") }
+
+tasks.register<Exec>("configureHostTests") {
+    group = "verification"
+    description = "Configure the host-side unit tests for the native module."
+    inputs.files(fileTree("tests"), fileTree("src/main/cpp"))
+    outputs.file(hostTestDir.map { it.file("build.ninja") })
+    commandLine(
+        "cmake",
+        "-S", file("tests").absolutePath,
+        "-B", hostTestDir.get().asFile.absolutePath,
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-G", "Ninja"
+    )
+}
+
+tasks.register<Exec>("buildHostTests") {
+    group = "verification"
+    description = "Build the host-side unit tests for the native module."
+    dependsOn("configureHostTests")
+    inputs.files(fileTree("tests"), fileTree("src/main/cpp"))
+    outputs.file(hostTestRunner)
+    commandLine("cmake", "--build", hostTestDir.get().asFile.absolutePath)
+}
+
+tasks.register<Exec>("hostTests") {
+    group = "verification"
+    description = "Build and run the host-side unit tests for the native module."
+    dependsOn("buildHostTests")
+
+    // Optional name-substring filter, e.g. -Parirang.testFilter=sensor_policy.
+    val filter = providers.gradleProperty("arirang.testFilter").orNull
+    commandLine(
+        buildList {
+            add(hostTestRunner.get().asFile.absolutePath)
+            if (!filter.isNullOrBlank()) add(filter)
+        }
+    )
+}
+
+tasks.named("check") {
+    dependsOn("hostTests")
 }

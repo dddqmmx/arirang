@@ -18,37 +18,70 @@ MODDIR=$(CDPATH= cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || {
 
 # Source library modules (order matters: common.sh goes first).
 . "$MODDIR/lib/common.sh"
+. "$MODDIR/lib/status.sh"
 . "$MODDIR/lib/staging.sh"
 . "$MODDIR/lib/vendor_bind.sh"
 . "$MODDIR/lib/widevine.sh"
 . "$MODDIR/lib/resetprop.sh"
 
+# The status spool has to exist before zygote forks, both so the privileged
+# native producers can write into their own subdirectory and so the directory
+# propagates into every process's mount namespace. A failure here only costs
+# status reporting, so it must not abort the boot.
+arirang_status_prepare_spool || :
+arirang_status_begin || :
+
 if ! arirang_common_init; then
     arirang_log e "arirang_post_fs_data" "runtime initialization failed"
+    arirang_status_add core config_load failed "injector-invalid"
+    arirang_status_publish boot shell-boot.json none no_source || :
     exit 1
+fi
+
+# The config is what every later phase depends on, so its resolution is the
+# first thing the status document reports.
+if [ -n "$ARIRANG_CONFIG_PATH" ]; then
+    arirang_status_add core config_load ok "resolved"
+else
+    arirang_status_add core config_load degraded "not-found"
 fi
 
 # ----- phase 1: stage hook .so into tmpfs ---------------------------------
 if ! arirang_staging_setup; then
     arirang_log e "arirang_post_fs_data" "staging failed; exiting"
+    arirang_status_add core runtime_config failed "staging"
+    arirang_status_publish boot shell-boot.json disk none || :
     exit 1
 fi
+arirang_status_add core runtime_config ok "staged"
 
 # ----- phase 2: bind-mount hook into a vendor-linker-visible path ----------
-if ! arirang_vendor_bind; then
+if arirang_vendor_bind; then
+    arirang_status_add unique_identifier drm_stage ok "vendor-bind"
+else
     arirang_log e "arirang_post_fs_data" "vendor bind phase failed"
+    arirang_status_add unique_identifier drm_stage degraded "vendor-bind"
 fi
 
 # ----- phase 3: extract widevineDrmId for the DRM hook daemon --------------
-if ! arirang_widevine_extract; then
+if arirang_widevine_extract; then
+    arirang_status_add unique_identifier drm_stage ok "widevine-id"
+else
     arirang_log e "arirang_post_fs_data" "widevine staging phase failed"
+    arirang_status_add unique_identifier drm_stage failed "widevine-id"
 fi
 
 # ----- phase 4: apply system property spoofing -----------------------------
 if [ -n "$ARIRANG_CONFIG_PATH" ]; then
-    if ! arirang_resetprop_apply; then
+    if arirang_resetprop_apply; then
+        arirang_status_add device_info property_reads ok "resetprop"
+    else
         arirang_log e "arirang_post_fs_data" "resetprop phase failed"
+        arirang_status_add device_info property_reads degraded "resetprop"
     fi
+else
+    arirang_status_add device_info property_reads skipped "no-config"
 fi
 
+arirang_status_publish boot shell-boot.json disk none || :
 exit 0

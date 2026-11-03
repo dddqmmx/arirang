@@ -40,3 +40,49 @@ allow zygote app_data_file dir { search getattr }
 allow zygote app_data_file file { read open getattr }
 allow system_server app_data_file dir { search getattr }
 allow system_server app_data_file file { read open getattr }
+
+# ---------------------------------------------------------------------------
+# Runtime-status spool.
+#
+# system_server (uid 1000) and com.android.phone (uid 1001) cannot write the
+# manager app's private directory: the app's data dir is 0771 owned by the app,
+# and app data carries an MLS category level that `s0` does not dominate, so
+# even an `allow ... app_data_file:file write` would be denied by mlsconstrain.
+# They publish into this spool instead, and the root relay (service.sh) and the
+# Xposed module in the same process carry the documents to the app.
+#
+# The spool is a sibling of the DRM staging directory, not a child: writing into
+# it can never touch the verified widevine_id.
+type arirang_status_file file_type
+typeattribute arirang_status_file mlstrustedobject
+
+# Each producer owns one subdirectory and writes only its own document.
+allow system_server arirang_status_file dir  { search getattr open read write add_name }
+allow system_server arirang_status_file file { create read write open getattr }
+allow radio         arirang_status_file dir  { search getattr open read write add_name }
+allow radio         arirang_status_file file { create read write open getattr }
+
+# The DRM hook writes a document into its own subdirectory, which the staging
+# script owns root:mediadrm 0770 -- so DAC already allows the HAL, and these
+# rules are the SELinux half. `create` needs add_name+write on the directory,
+# not just search.
+allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
+    arirang_status_file dir  { search getattr write add_name }
+allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
+    arirang_status_file file { create write open getattr }
+
+# Root builds the spool, relays out of it, and writes the app's status
+# directory. Root is mlstrustedsubject, so the app-data level is not a problem
+# here; this only makes the relay explicit instead of relying on the root
+# manager's default policy.
+allow { su init ksu } arirang_status_file dir  { search read getattr open write add_name remove_name }
+allow { su init ksu } arirang_status_file file { create read write open getattr unlink }
+allow { su init ksu } app_data_file dir  { search getattr open read write add_name }
+allow { su init ksu } app_data_file file { create read write open getattr unlink setattr }
+
+# /dev is a tmpfs on most devices but a plain `device` on some OEM builds. Grant
+# traversal on both so a missing rule cannot silently disable the channel.
+allow { system_server radio } tmpfs dir  { search getattr }
+allow { system_server radio } tmpfs file { read open getattr }
+allow { system_server radio } device dir  { search getattr }
+allow { system_server radio } device file { read open getattr }

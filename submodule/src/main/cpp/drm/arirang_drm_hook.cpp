@@ -19,10 +19,16 @@
 // This .so is NEVER loaded into ordinary app processes — only into
 // native DRM HAL daemons via init.rc `setenv LD_PRELOAD`.
 
-#include "drm_inline_hook.hpp"
 #include "drm_hook_entry.hpp"
+#include "drm_inline_hook.hpp"
+#include "drm_plugin_targets.hpp"
 #include "drm_vtable_hook.hpp"
+#include "arirang_build_config.hpp"
+#include "hex_codec.hpp"
 #include "logging.hpp"
+#include "status/status_document.hpp"
+#include "status/status_policy.hpp"
+#include "status/status_writer.hpp"
 
 #include <android/binder_auto_utils.h>
 #include <atomic>
@@ -105,29 +111,6 @@ std::atomic<bool> g_aidl_path_logged{false};
 std::atomic<bool> g_hidl_spoof_logged{false};
 std::atomic<bool> g_aidl_spoof_logged{false};
 
-int hex_nibble(char value) {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
-    return -1;
-}
-
-std::vector<uint8_t> hex_to_bytes(const std::string &hex) {
-    std::vector<uint8_t> out;
-    if (hex.empty() || (hex.size() % 2) != 0) return out;
-    out.reserve(hex.size() / 2);
-    for (size_t i = 0; i < hex.size(); i += 2) {
-        const int high = hex_nibble(hex[i]);
-        const int low = hex_nibble(hex[i + 1]);
-        if (high < 0 || low < 0) {
-            out.clear();
-            return out;
-        }
-        out.push_back(static_cast<uint8_t>((high << 4) | low));
-    }
-    return out;
-}
-
 bool spoof_file_metadata_is_trusted(const struct stat &st) {
     return S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_nlink == 1 &&
            (st.st_mode & 0022) == 0 && st.st_size >= 0 &&
@@ -195,11 +178,13 @@ std::shared_ptr<const std::vector<uint8_t>> spoof_bytes_snapshot() noexcept {
 
 void reload_spoof_bytes() {
     const std::string hex = read_spoof_id_hex();
-    const auto decoded = hex_to_bytes(hex);
+    std::vector<uint8_t> decoded;
+    if (!arirang::hex_decode(hex, kMaxSpoofHexLength / 2, &decoded)) decoded.clear();
+
     std::shared_ptr<const std::vector<uint8_t>> bytes;
     try {
         if (!decoded.empty()) {
-            bytes = std::make_shared<const std::vector<uint8_t>>(decoded);
+            bytes = std::make_shared<const std::vector<uint8_t>>(std::move(decoded));
         }
     } catch (...) {
         arirang::log_warn("arirang_drm_hook: cannot allocate spoof byte snapshot");
@@ -234,11 +219,46 @@ void log_spoof_once(std::atomic<bool> *logged, const char *abi) {
                       abi + ")");
 }
 
+// Publishes this HAL's hook outcome into the root-owned status spool.
+//
+// The DRM hook lives in the Widevine HAL process with no Xposed available, so
+// the spool plus the shell relay is its only route back to the app. It reports
+// the *strategy*, because the inline fallback is a real downgrade (PAC-enabled
+// devices can break it later) and used to be visible only as a warning line in
+// a log file the user cannot read.
+void publish_status(const char *outcome, bool spoof_bytes_loaded) {
+    using namespace arirang;
+    StatusDocument document;
+    status::initialize_document(&document, StatusLayer::kDrm, "drm", "widevine_hal", "drm_hal",
+                                kModuleVersion);
+    document.config.source = "staged";
+    document.config.error = spoof_bytes_loaded ? "none" : "empty";
+    // A null method means no hook went in at all; "inline_branch" is the
+    // documented downgrade; "vtable" is the primary strategy. A missing staged
+    // id degrades a working hook to "spoofs nothing", so it must not read ok.
+    StatusState state = StatusState::kFailed;
+    if (g_hook_method != nullptr) {
+        state = std::strcmp(g_hook_method, "vtable") == 0 ? StatusState::kOk
+                                                          : StatusState::kDegraded;
+        if (!spoof_bytes_loaded) state = StatusState::kDegraded;
+    }
+    document.components = {
+        {"unique_identifier", "drm_hook", state, outcome},
+        {"core", "status_write", StatusState::kOk, ""},
+    };
+    const std::string directory = std::string(kStatusSpoolDir) + "/drm";
+    if (!status::write_document(directory.c_str(), "status.json", document)) {
+        arirang::log_warn("arirang_drm_hook: could not publish the DRM status document");
+    }
+}
+
 void *worker(void *) {
     reload_spoof_bytes();
+    const bool spoof_bytes_loaded = g_spoof_bytes != nullptr;
 
     // Phase 1: try vtable-based data-level hooking (primary strategy).
     if (drm_vtable::poll_libraries()) {
+        publish_status("vtable", spoof_bytes_loaded);
         return nullptr;
     }
 
@@ -248,30 +268,17 @@ void *worker(void *) {
     arirang::log_warn("arirang_drm_hook: vtable strategy exhausted; "
                       "attempting inline hook fallback");
 
-    const char *const kInlineCandidates[] = {
-        "/vendor/lib64/mediadrm/libwvdrmengine.so",
-        "/vendor/lib64/libwvhidl.so",
-        "/vendor/lib64/libwvaidl.so",
-        "/system/lib64/mediadrm/libwvdrmengine.so",
-        nullptr,
-    };
-
-    for (int attempt = 0; attempt < 30; ++attempt) {
-        for (const char *const *p = kInlineCandidates; *p != nullptr; ++p) {
-            const char *path = *p;
-            struct stat st{};
-            if (stat(path, &st) != 0) continue;
-            void *handle = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
-            if (handle == nullptr) continue;
-            dlclose(handle);
-
-            if (drm_inline::install_hook_in_library(path)) {
-                return nullptr;
-            }
-        }
-        usleep(500 * 1000);
+    // The plugin may still be loading at this point (the vtable strategy just
+    // spent its own timeout doing the same wait), so keep probing for a
+    // shorter window before declaring defeat.
+    constexpr int kInlinePollTimeoutMs = 15 * 1000;
+    const bool hooked = arirang::drm_plugin::poll_candidates(
+        [](const char *path, void *) { return drm_inline::install_hook_in_library(path); },
+        nullptr, kInlinePollTimeoutMs);
+    if (!hooked) {
+        arirang::log_warn("arirang_drm_hook: all hook strategies failed; giving up");
     }
-    arirang::log_warn("arirang_drm_hook: all hook strategies failed; giving up");
+    publish_status(hooked ? "inline_branch (downgrade)" : "none", spoof_bytes_loaded);
     return nullptr;
 }
 

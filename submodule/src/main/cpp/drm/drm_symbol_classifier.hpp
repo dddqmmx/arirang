@@ -1,5 +1,7 @@
 #pragma once
 
+#include "path_utils.hpp"
+
 #include <cstring>
 #include <string>
 
@@ -11,15 +13,9 @@ enum class HookAbi {
     kHidl,
 };
 
-inline const char *path_basename(const char *path) {
-    if (path == nullptr) return "";
-    const char *slash = std::strrchr(path, '/');
-    return slash == nullptr ? path : slash + 1;
-}
-
 inline HookAbi classify_get_property_byte_array(const char *library_path,
                                                 const std::string &mangled) {
-    const char *library = path_basename(library_path);
+    const char *library = arirang::path_basename(library_path);
     const bool has_target_method = mangled.find("getPropertyByteArray") != std::string::npos;
 
     const bool hidl = has_target_method &&

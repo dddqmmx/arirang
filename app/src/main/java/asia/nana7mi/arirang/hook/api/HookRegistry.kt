@@ -11,6 +11,8 @@ import asia.nana7mi.arirang.hook.network.FuckVpnStatus
 import asia.nana7mi.arirang.hook.packagelist.FuckPackageList
 import asia.nana7mi.arirang.hook.process.FuckProcess
 import asia.nana7mi.arirang.hook.settings.FuckSettingsProvider
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
+import asia.nana7mi.arirang.hook.status.StatusReporter
 import asia.nana7mi.arirang.hook.sim.FuckSim
 import asia.nana7mi.arirang.hook.systemserver.SystemServerHook
 import asia.nana7mi.arirang.hook.systemsetting.FuckAppLocale
@@ -53,22 +55,34 @@ class HookRegistry {
             HookLog.Module.CORE,
             "dispatch(${pkgParam.packageName}) restrictHotSwitching=$restrictHotSwitching"
         )
+        val installs = LinkedHashMap<HookModule, HookStatusRecorder.Install>()
         modules
             .filter { it.matches(pkgParam.packageName) }
-            .filter { module ->
-                !restrictHotSwitching || module.installsBeforeConfigIsKnown || module.isEnabled()
-            }
             .forEach { module ->
-                runCatching {
-                    module.onHook(pkgParam)
-                }.onFailure {
-                    HookLog.e(
-                        HookLog.Module.CORE,
-                        "module ${module.javaClass.simpleName} failed for ${pkgParam.packageName}",
-                        it
-                    )
+                val enabled =
+                    !restrictHotSwitching || module.installsBeforeConfigIsKnown || module.isEnabled()
+                installs[module] = HookStatusRecorder.record(module) {
+                    if (!enabled) {
+                        // "This feature is off" and "this hook failed to
+                        // install" must not look the same on the status page, so
+                        // a skip is recorded rather than silently dropped.
+                        HookStatusRecorder.skip("restricted-hot-switching")
+                        return@record
+                    }
+                    runCatching {
+                        module.onHook(pkgParam)
+                    }.onFailure {
+                        HookStatusRecorder.onFailure()
+                        HookLog.e(
+                            HookLog.Module.CORE,
+                            "module ${module.javaClass.simpleName} failed for ${pkgParam.packageName}",
+                            it
+                        )
+                    }
                 }
             }
+
+        StatusReporter.publish(pkgParam = pkgParam, installs = installs)
     }
 
 }

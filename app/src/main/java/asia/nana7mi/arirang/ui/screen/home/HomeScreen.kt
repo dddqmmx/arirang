@@ -47,7 +47,9 @@ import asia.nana7mi.arirang.ui.activity.WifiConfigActivity
 fun HomeScreen(
     activated: Boolean,
     submoduleVersion: String?,
-    onFeatureClick: (Class<*>?) -> Unit
+    statusSummary: StatusSummary? = null,
+    onFeatureClick: (Class<*>?) -> Unit,
+    onStatusClick: () -> Unit = {}
 ) {
     var showUnavailableDialog by remember { mutableStateOf(false) }
 
@@ -66,7 +68,12 @@ fun HomeScreen(
         }
 
         item {
-            StatusCard(activated = activated, submoduleVersion = submoduleVersion)
+            StatusCard(
+                activated = activated,
+                submoduleVersion = submoduleVersion,
+                summary = statusSummary,
+                onClick = onStatusClick
+            )
         }
 
         item {

@@ -57,6 +57,15 @@ set(ARIRANG_CONFIG_PATH_CE
     "/data/user/0/${ARIRANG_APPLICATION_ID}/files/${ARIRANG_SUBMODULE_CONFIG_DIR}/${ARIRANG_SUBMODULE_CONFIG_FILE}"
 )
 
+# The runtime-status directory sits beside config.json. Derived here rather than
+# as a separate Gradle property so the two paths cannot drift apart.
+set("ARIRANG_STATUS_DIR_DE"
+    "/data/user_de/0/${ARIRANG_APPLICATION_ID}/files/${ARIRANG_SUBMODULE_CONFIG_DIR}/status"
+)
+set("ARIRANG_STATUS_DIR_CE"
+    "/data/user/0/${ARIRANG_APPLICATION_ID}/files/${ARIRANG_SUBMODULE_CONFIG_DIR}/status"
+)
+
 configure_file(
     src/main/cpp/core/arirang_build_config.hpp.in
     ${CMAKE_CURRENT_BINARY_DIR}/generated/arirang_build_config.hpp
@@ -104,20 +113,36 @@ endfunction()
 add_library(arirang_zygisk SHARED
     src/main/cpp/core/arirang_zygisk.cpp
     src/main/cpp/core/runtime_config.cpp
-    src/main/cpp/core/submodule_config.cpp
+    src/main/cpp/core/process_role.cpp
+    src/main/cpp/core/status_reporter.cpp
+    src/main/cpp/status/status_document.cpp
+    src/main/cpp/status/status_policy.cpp
+    src/main/cpp/status/status_writer.cpp
+    src/main/cpp/config/companion_response.cpp
+    src/main/cpp/config/companion_protocol.cpp
+    src/main/cpp/config/companion_service.cpp
+    src/main/cpp/config/config_parser.cpp
+    src/main/cpp/config/config_source.cpp
+    src/main/cpp/config/timezone_view.cpp
     src/main/cpp/utils/io_utils.cpp
     src/main/cpp/utils/jni_utils.cpp
     src/main/cpp/utils/logging.cpp
+    src/main/cpp/utils/path_utils.cpp
+    src/main/cpp/utils/proc_maps.cpp
     src/main/cpp/spoofer/build_spoofer.cpp
+    src/main/cpp/spoofer/property_policy.cpp
     src/main/cpp/spoofer/system_property_spoofer.cpp
     src/main/cpp/spoofer/sensor_spoofer.cpp
     src/main/cpp/spoofer/sensor_aosp_bridge.cpp
+    src/main/cpp/spoofer/sensor_policy.cpp
     src/main/cpp/spoofer/sensor_rules.cpp
     src/main/cpp/spoofer/sensor_vtable_patch.cpp
     src/main/cpp/spoofer/sensor_precision.cpp
+    src/main/cpp/spoofer/timezone_policy.cpp
     src/main/cpp/spoofer/timezone_prop_cow.cpp
     src/main/cpp/spoofer/sensor_aosp_types.hpp
     src/main/cpp/spoofer/sensor_shared_state.hpp
+    src/main/cpp/hook/aarch64.cpp
     src/main/cpp/hook/inline_hook.cpp
     src/main/cpp/hook/vtable_hook.cpp
     src/main/cpp/hook/symbol_resolver.cpp
@@ -128,6 +153,8 @@ arirang_harden_target(arirang_zygisk)
 target_include_directories(arirang_zygisk PRIVATE
     src/main/cpp
     src/main/cpp/core
+    src/main/cpp/config
+    src/main/cpp/status
     src/main/cpp/utils
     src/main/cpp/spoofer
     src/main/cpp/hook
@@ -148,13 +175,21 @@ target_link_libraries(arirang_zygisk log dl)
 #      and prologue patching).
 add_library(arirang_drm_hook SHARED
     src/main/cpp/drm/arirang_drm_hook.cpp
+    src/main/cpp/status/status_document.cpp
+    src/main/cpp/status/status_policy.cpp
+    src/main/cpp/status/status_writer.cpp
     src/main/cpp/drm/drm_vtable_hook.cpp
     src/main/cpp/drm/drm_inline_hook.cpp
+    src/main/cpp/drm/drm_plugin_targets.cpp
+    src/main/cpp/hook/aarch64.cpp
     src/main/cpp/hook/inline_hook.cpp
     src/main/cpp/hook/symbol_resolver.cpp
     src/main/cpp/hook/vtable_hook.cpp
+    src/main/cpp/utils/hex_codec.cpp
     src/main/cpp/utils/io_utils.cpp
     src/main/cpp/utils/logging.cpp
+    src/main/cpp/utils/path_utils.cpp
+    src/main/cpp/utils/proc_maps.cpp
 )
 
 target_compile_features(arirang_drm_hook PRIVATE cxx_std_17)
@@ -162,7 +197,9 @@ arirang_harden_target(arirang_drm_hook)
 target_include_directories(arirang_drm_hook PRIVATE
     src/main/cpp
     src/main/cpp/core
+    src/main/cpp/status
     src/main/cpp/utils
+    src/main/cpp/api
     src/main/cpp/hook
     src/main/cpp/drm
     ${CMAKE_CURRENT_BINARY_DIR}/generated

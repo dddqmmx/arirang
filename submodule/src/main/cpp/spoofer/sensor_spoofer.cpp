@@ -6,7 +6,7 @@
 #include "sensor_precision.hpp"
 #include "sensor_shared_state.hpp"
 #include "sensor_vtable_patch.hpp"
-#include "submodule_config.hpp"
+#include "config.hpp"
 
 #include <dlfcn.h>
 #include <mutex>
@@ -21,12 +21,16 @@ bool s_hooks_installed = false;
 
 } // namespace
 
-void install_sensor_spoofer(
+SensorSpooferResult install_sensor_spoofer(
     zygisk::Api *api,
     JNIEnv * /*env*/,
-    const SubmoduleConfig &config,
+    const Config &config,
     bool should_spoof_system_server
 ) {
+    SensorSpooferResult result;
+    result.active = should_spoof_system_server;
+    result.enabled = config.sensor_config_enabled;
+
     sensor::set_active_process(should_spoof_system_server);
 
     log_info(std::string("install_sensor_spoofer: called enabled=") +
@@ -35,44 +39,44 @@ void install_sensor_spoofer(
 
     if (!should_spoof_system_server) {
         log_info("sensor_spoofer: not system_server, skipping");
-        return;
+        return result;
     }
     if (api == nullptr) {
         log_warn("sensor_spoofer: missing Zygisk API, skipping");
-        return;
+        return result;
     }
     initialize_runtime_config(config);
     if (!config.sensor_config_enabled) {
         log_info("sensor_spoofer: disabled by config");
-        return;
+        return result;
     }
 
     std::lock_guard<std::mutex> install_lock(s_install_mutex);
     if (s_hooks_installed) {
         log_info("sensor_spoofer: hooks already installed");
-        return;
+        result.already_installed = true;
+        return result;
     }
 
     if (!sensor::init_aosp_helpers()) {
         log_warn("sensor_spoofer: AOSP helper initialization failed");
-        return;
+        return result;
     }
+    result.bridge = true;
 
     void *libsensor = dlopen("libsensor.so", RTLD_NOW | RTLD_GLOBAL);
     if (libsensor == nullptr) {
         log_warn(std::string("sensor_spoofer: dlopen libsensor.so failed: ") + dlerror());
-        return;
+        return result;
     }
 
     // Precision reduction hooks BitTube::sendObjects (the sensor-event write
     // path) and is independent of the sensor-list onTransact/vtable hook below.
-    install_send_objects_hook(libsensor);
+    result.send_objects = install_send_objects_hook(libsensor);
 
-    if (!install_on_transact_hook(libsensor)) {
-        return;
-    }
-
-    s_hooks_installed = true;
+    result.on_transact = install_on_transact_hook(libsensor);
+    s_hooks_installed = result.send_objects || result.on_transact;
+    return result;
 }
 
 } // namespace arirang

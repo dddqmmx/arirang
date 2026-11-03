@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.hook.xposed
 
 import android.content.SharedPreferences
 import android.util.Log
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
@@ -39,7 +40,13 @@ object HookBridge {
     }
 
     fun findClassIfExists(className: String, classLoader: ClassLoader?): Class<*>? {
-        return runCatching { findClass(className, classLoader) }.getOrNull()
+        val found = runCatching { findClass(className, classLoader) }.getOrNull()
+        // A module that looked for a class and did not find it is the single
+        // most common shape of a partial install ("this ROM has no
+        // SubscriptionController"), so it is counted where every module that
+        // uses `?: return` already funnels through.
+        if (found == null) HookStatusRecorder.onClassMissed()
+        return found
     }
 
     // ---- Hook Installation ----
@@ -49,7 +56,7 @@ object HookBridge {
             ?: throw IllegalArgumentException("hookMethod must be Method or Constructor: $hookMethod")
         val xp = xposed ?: throw IllegalStateException("HookBridge not initialized with XposedInterface")
 
-        return xp.hook(origin)
+        val handle = xp.hook(origin)
             .setPriority(callback.priority)
             .intercept { chain ->
                 val param = MethodHookParam(
@@ -95,6 +102,8 @@ object HookBridge {
                 if (param.throwable != null) throw param.throwable!!
                 param.result
             }
+        HookStatusRecorder.onHookInstalled()
+        return handle
     }
 
     private fun logCallbackFailure(phase: String, origin: Member, t: Throwable) {
@@ -122,6 +131,7 @@ object HookBridge {
             }
             current = current.superclass
         }
+        if (handles.isEmpty()) HookStatusRecorder.onMethodMissed()
         return handles
     }
 
@@ -133,6 +143,7 @@ object HookBridge {
         for (constructor in hookClass.declaredConstructors) {
             handles.add(hookMethod(constructor, callback))
         }
+        if (handles.isEmpty()) HookStatusRecorder.onMethodMissed()
         return handles
     }
 
@@ -155,7 +166,12 @@ object HookBridge {
             }.toTypedArray()
 
         val method = findMethodExact(clazz, methodName, *parameterTypes)
-            ?: throw NoSuchMethodException("Method $methodName(${parameterTypes.joinToString { it.name }}) not found in ${clazz.name}")
+        if (method == null) {
+            HookStatusRecorder.onMethodMissed()
+            throw NoSuchMethodException(
+                "Method $methodName(${parameterTypes.joinToString { it.name }}) not found in ${clazz.name}"
+            )
+        }
 
         return hookMethod(method, callback)
     }

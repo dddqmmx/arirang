@@ -22,6 +22,7 @@ object SubmoduleConfigFiles {
      */
     internal val CONFIG_KEY_PREFIX = mapOf(
         ConfigIds.GLOBAL to "globalConfig",
+        ConfigIds.DEVICE_INFO to "deviceInfoConfig",
         ConfigIds.UNIQUE_IDENTIFIER to "uniqueIdentifierConfig",
         ConfigIds.SIM to "simConfig",
         ConfigIds.HOOK_LOG to "hookLogConfig",
@@ -89,6 +90,7 @@ object SubmoduleConfigFiles {
             .put("globalConfigVersion", configVersion(ConfigIds.GLOBAL))
             .put("deviceInfoEnabled", deviceConfig.enabled)
             .put("devicePresetId", deviceConfig.presetId)
+            .put("deviceInfoConfigVersion", configVersion(ConfigIds.DEVICE_INFO))
             .put("buildBrand", deviceConfig.brand)
             .put("buildManufacturer", deviceConfig.manufacturer)
             .put("buildModel", deviceConfig.model)

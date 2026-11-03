@@ -18,6 +18,7 @@ MODDIR=$(CDPATH= cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || {
     exit 1
 }
 . "$MODDIR/lib/common.sh"
+. "$MODDIR/lib/status.sh"
 
 LOG_TAG="arirang_service"
 PIDOF=""
@@ -310,11 +311,19 @@ arirang_worker_main() {
         if [ $((i % 30)) -eq 0 ]; then
             log -p i -t "$LOG_TAG" "still waiting for Widevine HAL (${i}s)"
         fi
+        # Drain the status spool while waiting: system_server and the phone
+        # process publish there during boot, and this is the only long-lived
+        # root context in the module.
+        [ $((i % 10)) -eq 0 ] && arirang_status_relay
         sleep 1
         i=$((i + 1))
     done
+    arirang_status_relay
     if [ -z "$HAL_RESULT" ]; then
         log -p e -t "$LOG_TAG" "Widevine HAL daemon not running or failed identity checks after ${i}s"
+        arirang_status_begin
+        arirang_status_add unique_identifier drm_hook failed "hal-not-found"
+        arirang_status_publish service shell-service.json disk none || :
         exit 1
     fi
 
@@ -367,6 +376,19 @@ ARIRANG_HAL_EOF
     done < "$INJECTOR_LOG"
 
     log -p i -t "$LOG_TAG" "injector exit=$INJECTOR_EXIT"
+
+    # Report the injection outcome, then drain once more so the DRM hook's own
+    # document (written by the freshly injected HAL) reaches the app.
+    arirang_status_begin
+    if [ "$INJECTOR_EXIT" -eq 0 ]; then
+        arirang_status_add unique_identifier drm_stage ok "injected"
+    else
+        arirang_status_add unique_identifier drm_stage failed "injector-$INJECTOR_EXIT"
+    fi
+    sleep 2
+    arirang_status_relay
+    arirang_status_publish service shell-service.json disk none || :
+
     # Explicit cleanup: some Android shells do not reliably run EXIT traps for
     # background subshells after a successful inject.
     rmdir "$SERVICE_LOCK" 2>/dev/null || :

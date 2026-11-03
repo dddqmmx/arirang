@@ -1,18 +1,18 @@
 #include "sensor_vtable_patch.hpp"
 
+#include "hook/inline_hook.hpp"
 #include "logging.hpp"
+#include "path_utils.hpp"
+#include "proc_maps.hpp"
 #include "sensor_aosp_types.hpp"
 #include "sensor_rules.hpp"
-#include "hook/inline_hook.hpp"
 
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <mutex>
 #include <new>
 #include <string>
@@ -50,30 +50,15 @@ void *s_orig_on_transact = nullptr;
 std::mutex s_vtable_mutex;
 std::atomic<bool> s_vtable_patched{false};
 
-// system_server routinely exceeds 5k maps on modern Android (JIT, ashmem,
-// binder, graphics). The previous 4k cap truncated the tail of /proc/self/maps
-// and caused patch_vtable() to reject live SensorService heap objects as
-// "not in readable memory".
-constexpr size_t kMaxMemoryMappings = 65536;
-
-struct MemoryMapping {
-    uintptr_t start = 0;
-    uintptr_t end = 0;
-    int protection = 0;
-    bool private_mapping = false;
-    char path[512] = {};
-};
+// system_server routinely exceeds 5k mappings on modern Android (JIT, ashmem,
+// binder, graphics); a low cap here would silently truncate the tail of
+// /proc/self/maps and make a live SensorService object look unmapped.
+constexpr size_t kMaxMemoryRegions = 65536;
 
 struct ProtectedPage {
     uintptr_t start = 0;
     int original_protection = 0;
 };
-
-const char *path_basename(const char *path) {
-    if (path == nullptr) return "";
-    const char *slash = std::strrchr(path, '/');
-    return slash == nullptr ? path : slash + 1;
-}
 
 bool is_trusted_sensor_library(const char *path) {
     if (path == nullptr || path[0] != '/' || std::strstr(path, " (deleted)") != nullptr ||
@@ -91,79 +76,15 @@ bool is_trusted_sensor_library(const char *path) {
            std::strcmp(base, "libsensorservice.so") == 0;
 }
 
-bool parse_memory_mapping(const char *line, MemoryMapping *out) {
-    unsigned long long start = 0;
-    unsigned long long end = 0;
-    unsigned long long offset = 0;
-    unsigned long long inode = 0;
-    char permissions[8] = {};
-    char device[32] = {};
-    char path[512] = {};
-    const int fields = std::sscanf(
-        line, "%llx-%llx %7s %llx %31s %llu %511[^\n]",
-        &start, &end, permissions, &offset, device, &inode, path);
-    if (fields < 3 || start >= end) return false;
-
-    out->start = static_cast<uintptr_t>(start);
-    out->end = static_cast<uintptr_t>(end);
-    out->protection = (permissions[0] == 'r' ? PROT_READ : 0) |
-                      (permissions[1] == 'w' ? PROT_WRITE : 0) |
-                      (permissions[2] == 'x' ? PROT_EXEC : 0);
-    out->private_mapping = permissions[3] == 'p';
-    if (fields >= 7) {
-        const char *trimmed = path;
-        while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
-        std::snprintf(out->path, sizeof(out->path), "%s", trimmed);
-    }
-    return true;
-}
-
-std::vector<MemoryMapping> read_memory_mappings() {
-    std::vector<MemoryMapping> mappings;
-    mappings.reserve(256);
-    const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return mappings;
-    FILE *file = fdopen(fd, "r");
-    if (file == nullptr) {
-        close(fd);
-        return mappings;
-    }
-
-    char line[1024];
-    while (mappings.size() < kMaxMemoryMappings &&
-           std::fgets(line, sizeof(line), file) != nullptr) {
-        MemoryMapping mapping;
-        if (parse_memory_mapping(line, &mapping)) {
-            mappings.push_back(mapping);
-        }
-    }
-    std::fclose(file);
-    return mappings;
-}
-
-// AArch64 Android enables top-byte-ignore (TBI / MTE tags). Binder objects
-// handed to onTransact may carry a non-zero tag in bits 56-63; those bits must
-// be cleared before comparing against /proc/self/maps ranges.
-uintptr_t untag_user_pointer(uintptr_t address) {
-    return address & ((static_cast<uintptr_t>(1) << 56) - 1);
-}
-
-const MemoryMapping *mapping_for(uintptr_t address,
-                                 size_t size,
-                                 const std::vector<MemoryMapping> &mappings) {
-    address = untag_user_pointer(address);
-    if (size == 0 || address > UINTPTR_MAX - size) return nullptr;
-    for (const auto &mapping : mappings) {
-        if (address >= mapping.start && address + size <= mapping.end) {
-            return &mapping;
-        }
-    }
-    return nullptr;
+const MemoryRegion *mapping_for(uintptr_t address,
+                                size_t size,
+                                const std::vector<MemoryRegion> &mappings) {
+    return find_region(mappings, untag_pointer(address), size);
 }
 
 bool validate_function_target(void *function,
                               const char *expected_name,
-                              const std::vector<MemoryMapping> &mappings,
+                              const std::vector<MemoryRegion> &mappings,
                               Dl_info *info) {
     if (function == nullptr || dladdr(function, info) == 0 ||
         info->dli_fbase == nullptr || !is_trusted_sensor_library(info->dli_fname)) {
@@ -186,20 +107,20 @@ bool validate_function_target(void *function,
     return mapping != nullptr && (mapping->protection & (PROT_READ | PROT_EXEC)) ==
                (PROT_READ | PROT_EXEC) &&
            (mapping->protection & PROT_WRITE) == 0 &&
-           mapping->private_mapping && is_trusted_sensor_library(mapping->path) &&
-           std::strcmp(path_basename(mapping->path), path_basename(info->dli_fname)) == 0;
+           mapping->private_mapping && is_trusted_sensor_library(mapping->path.c_str()) &&
+           std::strcmp(path_basename(mapping->path.c_str()), path_basename(info->dli_fname)) == 0;
 }
 
 bool add_vtable_page(uintptr_t slot,
                      long page_size,
                      const char *expected_library,
-                     const std::vector<MemoryMapping> &mappings,
+                     const std::vector<MemoryRegion> &mappings,
                      std::vector<ProtectedPage> *pages) {
     const auto *mapping = mapping_for(slot, sizeof(void *), mappings);
     if (mapping == nullptr || (mapping->protection & PROT_READ) == 0 ||
         (mapping->protection & (PROT_WRITE | PROT_EXEC)) != 0 ||
-        !mapping->private_mapping || !is_trusted_sensor_library(mapping->path) ||
-        std::strcmp(path_basename(mapping->path), expected_library) != 0) {
+        !mapping->private_mapping || !is_trusted_sensor_library(mapping->path.c_str()) ||
+        std::strcmp(path_basename(mapping->path.c_str()), expected_library) != 0) {
         return false;
     }
 
@@ -262,9 +183,9 @@ void patch_vtable(void *sensor_service) {
     std::lock_guard<std::mutex> lock(s_vtable_mutex);
     if (s_vtable_patched.load(std::memory_order_acquire)) return;
 
-    std::vector<MemoryMapping> mappings;
+    std::vector<MemoryRegion> mappings;
     try {
-        mappings = read_memory_mappings();
+        mappings = read_self_maps(kMaxMemoryRegions);
     } catch (const std::bad_alloc &) {
         log_warn("sensor_spoofer: failed to inspect process mappings");
         return;
@@ -274,8 +195,7 @@ void patch_vtable(void *sensor_service) {
     // heaps sometimes use annotations that make a pure range lookup flaky, and
     // the real safety gate is the dladdr + trusted-library check on the vtable
     // slot targets below (same as the pre-refactor sensor_spoofer).
-    const uintptr_t self_addr =
-        untag_user_pointer(reinterpret_cast<uintptr_t>(sensor_service));
+    const uintptr_t self_addr = untag_pointer(reinterpret_cast<uintptr_t>(sensor_service));
     auto *self = reinterpret_cast<void *>(self_addr);
     void **vtable = *reinterpret_cast<void ***>(self);
     if (vtable == nullptr) {

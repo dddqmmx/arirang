@@ -19,13 +19,16 @@ constexpr const char *kLogTag = "ArirangZygisk";
 constexpr off_t kMaxLogFileSize = 1024 * 1024;
 constexpr size_t kMaxLogLineSize = 4096;
 
-const std::string &build_log_path() {
+// Mirror of the native log, next to the config the module already reads.
+// Best-effort: every failure path below silently skips the file write, because
+// a hooked process must never take an action because logging failed.
+const std::string &log_file_path() {
     static const std::string path = std::string(kConfigPathDe) + ".log";
     return path;
 }
 
 void write_file_log(const char *level, const char *message) {
-    const char *path = log_file_path();
+    const char *path = log_file_path().c_str();
     int fd = open_file_no_symlinks(
         path, O_WRONLY | O_CREAT | O_APPEND | O_NONBLOCK, 0600);
     if (fd < 0) return;
@@ -74,10 +77,6 @@ void log_info(const std::string &message) {
 
 void log_warn(const std::string &message) {
     log_warn(message.c_str());
-}
-
-const char *log_file_path() {
-    return build_log_path().c_str();
 }
 
 } // namespace arirang

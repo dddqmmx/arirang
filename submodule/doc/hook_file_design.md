@@ -1,107 +1,97 @@
 # Hook helper 文件设计与结构
 
-本文说明 `arirang-submodule/src/main/cpp/hook/` 下三个底层 hook helper 的
-设计、职责边界和内部结构：
+本文说明 `arirang-submodule/src/main/cpp/hook/` 下底层 hook helper 的设计、
+职责边界和内部结构：
 
-- `inline_hook.cpp`
+- `aarch64.cpp`（纯计算）
+- `inline_hook.cpp`（机制）
 - `symbol_resolver.cpp`
 - `vtable_hook.cpp`
 
-这三个文件都服务于 native DRM hook，但层级不同：
+它们都服务于 native DRM hook，但层级不同：
 
+- `aarch64.cpp` 只做指令分类和编码，不碰内存，可在 host 上单元测试。
 - `symbol_resolver.cpp` 负责在已加载 ELF 中找到目标函数符号。
 - `vtable_hook.cpp` 负责扫描数据段并改写 vtable / method-table slot。
-- `inline_hook.cpp` 负责旧式机器码入口 patch，以及少数不能用 vtable 方案覆盖的 fallback。
+- `inline_hook.cpp` 负责机器码入口 patch，以及少数不能用 vtable 方案覆盖的 fallback。
 
 代码结构约束：实现文件中的控制流通过“小函数 + 早返回”压平，单个函数内
 不设计超过三层的控制流嵌套。这里的嵌套指业务控制流，例如 `if`、`for`、
 `while`、`switch` 等，不把 namespace 和函数定义本身计入。
 
-## 1. `inline_hook.cpp`
+## 1. `inline_hook.cpp` + `aarch64.cpp`
 
 ### 1.1 职责
 
-`inline_hook.cpp` 提供 AArch64 机器码级别的入口 hook：
+这一对文件提供 AArch64 机器码级别的入口 hook，并把它拆成“纯计算”和“改内存”
+两层：
 
-- `inline_hook_install(target, handler, out_trampoline)`
-  - 覆盖目标函数入口前 16 字节。
-  - 构造 trampoline，让 hook handler 可以继续调用原函数逻辑。
-- `inline_hook_branch(target, handler)`
-  - 只覆盖目标入口第一条 32-bit `B` 指令。
-  - 适合目标函数过短、无法安全覆盖 16 字节的场景。
+- `aarch64.cpp`：纯函数。指令分类（PC-relative / BTI / PAC）、分支可达性判断、
+  `B` 与 16 字节绝对跳转的编码。不碰内存，不申请页，可以在 host 上编译测试。
+- `inline_hook.cpp`：机制。分配近距 relay 页、临时改页权限、原子发布指令补丁、
+  构造可回调的原函数桩。
+
+公开接口只有：
+
+```cpp
+bool inline_hook_branch(void *target, void *handler, void **out_trampoline);
+```
+
+它把目标入口的**一条**可替换指令改写成 `B <relay>`，relay 页内再用
+`LDR x16 / BR x16` 跳到任意地址的 handler。`out_trampoline` 收到一个可直接调用
+的“原指令回放”桩，handler 由此继续执行原函数。
+
+早期实现还有覆盖 16 字节的 `inline_hook_install`/`inline_hook_install_absolute`。
+它们无法把多指令补丁做成原子操作（需要暂停进程内所有线程），在所有调用方都已
+迁移到单指令分支 hook 后删除；保留一个“看起来能用、实际会在多线程守护进程里
+撕指令”的入口，比没有这个入口更危险。
 
 该文件直接修改可执行代码页，因此风险高于 vtable hook。当前 DRM 主路径应优先
 使用 `vtable_hook.cpp`；inline hook 保留为底层 fallback 能力。
 
 ### 1.2 核心机器码格式
 
-标准 16 字节绝对跳转格式：
+绝对跳转（relay 页内跳 handler、以及回放桩跳回原函数都用它）：
 
 ```text
 LDR x16, [pc, #8]
 BR  x16
-<8-byte absolute handler address>
+<8-byte absolute address>
 ```
 
-对应常量：
+对应常量（`hook/aarch64.hpp`）：
 
 - `kLdrX16Pc8 = 0x58000050`
 - `kBrX16 = 0xd61f0200`
-- `kHookSize = 16`
-- `kTrampolineSize = 32`
+- `kInterpreterJumpSize = 16`
 
-这样做的原因是 AArch64 单条普通跳转无法覆盖完整 64-bit 地址。先用
-PC-relative literal load 把 handler 地址读入 `x16`，再用 `BR x16` 跳转。
+AArch64 单条普通跳转无法覆盖完整 64-bit 地址，所以先用 PC-relative literal load
+把地址读进 `x16`（过程调用暂存寄存器，正常的函数入口不会依赖传入的 x16），
+再用 `BR x16` 跳转。
 
-### 1.3 主要结构
+`target -> relay` 这一跳仍然只能用单条 `B`，因此 relay 必须落在
+`B imm26` 的 ±128 MB 范围内。`aarch64::branch_reachable` / `encode_branch`
+负责这个判断和编码，`inline_hook.cpp` 按页向目标两侧探测空页。
 
-文件内部按职责分成以下 helper：
+### 1.3 relay 页布局
 
-- 指令安全检查
-  - `instruction_is_pc_relative`
-  - `prologue_can_be_relocated`
-- 页权限处理
-  - `page_span_for`
-  - `set_page_protection`
-  - `unprotect_page`
-  - `reprotect_page`
-- trampoline 构造
-  - `build_absolute_jump`
-  - `prepare_install_trampoline`
-  - `prepare_branch_trampoline`
-- live patch 发布
-  - `publish_live_absolute_jump`
-  - `patch_target_with_absolute_jump`
-  - `patch_target_with_branch`
-- 近距离 trampoline 分配
-  - `page_hint_near_target`
-  - `try_map_nearby_page`
-  - `allocate_nearby_trampoline`
-  - `encode_branch_instruction`
+```text
++0   handler 分发桩      AUTIASP/AUTIBSP（可选）+ LDR/BR <handler>
++32  原指令回放桩        [复制的 BTI] [复制的 PAC] <被覆盖的指令> B <target+offset+4>
+```
 
-公开函数只串联这些 helper，不直接承载复杂循环或多层条件判断。
+- 若目标入口以 `BTI` 开头，补丁点顺延 4 字节，`BTI` 本身被复制进回放桩，
+  这样间接分支落地检查仍然成立。
+- 若目标入口随后是 `PACIASP`/`PACIBSP`，补丁点再顺延 4 字节：`PAC` 指令被复制
+  进回放桩（原函数返回时仍能正确签名），而分发桩先用对应的 `AUTIASP`/`AUTIBSP`
+  验证签名再进入 handler，否则 handler 内的 `RET` 会验证失败。
+- 回放桩末尾是一条 `B` 跳回 `target` 中被覆盖指令之后的位置，因此回放桩必须与
+  目标处于同一 ±128 MB 区间——relay 探测已经保证了这一点。
 
-### 1.4 `inline_hook_install` 数据流
+### 1.4 PC-relative 指令拒绝策略
 
-1. 参数校验：`target`、`handler`、`out_trampoline` 都不能为空。
-2. 检查目标函数前 4 条指令是否包含 PC-relative 指令。
-3. `mmap` 一段 RW 匿名内存作为 trampoline。
-4. 把目标函数前 16 字节复制到 trampoline。
-5. 在 trampoline 末尾追加绝对跳转，跳回 `target + 16`。
-6. 把 trampoline 权限改成 RX，并清 instruction cache。
-7. 把目标函数页临时改成 RWX。
-8. 按安全顺序发布入口绝对跳转。
-9. 清目标函数 instruction cache。
-10. 尝试把目标页恢复成 RX。
-11. 返回 trampoline 给调用方。
-
-如果第 4 到第 8 步中任意关键步骤失败，函数会 `munmap` 已分配 trampoline，
-避免泄漏未发布的可执行内存。
-
-### 1.5 PC-relative 指令拒绝策略
-
-trampoline 通过“复制原始序言”实现原函数继续调用。以下指令被复制后会因为 PC
-变化而改变语义，因此直接拒绝 hook：
+回放桩通过“复制被覆盖的指令”实现原函数继续执行。以下指令被复制后会因为 PC
+变化而改变语义，因此遇到时拒绝安装（`aarch64::is_pc_relative`）：
 
 - `ADR` / `ADRP`
 - `B` / `BL`
@@ -112,42 +102,33 @@ trampoline 通过“复制原始序言”实现原函数继续调用。以下指
 
 当前实现不做指令重写和重定位。这样能力较保守，但失败模式清晰。
 
-### 1.6 live patch 顺序
+### 1.5 补丁发布顺序
 
-覆盖正在运行进程的函数入口时，不能随意写 16 字节。`publish_live_absolute_jump`
-的写入顺序是：
+覆盖正在运行进程的指令时，不能随意写 16 字节。这里只写**一条** 32-bit 指令，
+并且用 `__atomic_compare_exchange_n` 发布：
 
-1. 写入 handler 地址低 32 位。
-2. 写入 handler 地址高 32 位。
-3. 写入 `BR x16`。
-4. release fence。
-5. 最后写入入口第一条 `LDR x16, [pc, #8]`。
+1. 目标页临时改成 RWX（保留 EXEC，避免执行到同一页的其它线程崩溃）。
+2. 用 `compare_exchange` 把入口指令换成 `B`——对齐的 32-bit 写入对取指是原子的，
+   其他线程只会看到完整旧指令或完整新指令。
+3. 清 instruction cache。
+4. 尝试把目标页恢复成 RX；失败则用 `compare_exchange` 回滚指令并再次恢复，
+   并报告失败。
 
-这样新进入函数的线程只能看到两种状态：
+relay 页在发布之前就已经构造完毕并改成 RX，因此新指令一旦可见，它指向的内容
+一定已经就绪。`out_trampoline` 同样是先 release store 再改入口，handler 里读它
+不会有空窗。
 
-- 旧的完整函数序言。
-- 新的完整绝对跳转。
+### 1.6 `inline_hook_branch` 数据流
 
-它不能看到“入口已经是新 LDR，但后面的地址还没写完”的半成品状态。这个设计
-不能保护已经停在前 16 字节内部的线程；要完全避免这种竞态，需要暂停进程内
-所有线程，当前实现没有这样做。
-
-### 1.7 `inline_hook_branch` 数据流
-
-`inline_hook_branch` 用单条 `B` 指令跳到附近 trampoline：
-
-1. 参数和 page size 校验。
-2. 在目标地址前后按页探测可用匿名页。
-3. 要求 trampoline 地址落在 AArch64 `B imm26` 的 +/-128MB 范围内。
-4. 在 trampoline 中写入完整 64-bit 绝对跳转到 handler。
-5. 把 trampoline 改成 RX。
-6. 编码 `B trampoline` 指令。
-7. 把目标页临时改成 RWX。
-8. 用单次 32-bit atomic store 写入入口 `B` 指令。
-9. 清 instruction cache，并尝试恢复目标页 RX。
-
-该模式不提供原函数 trampoline，因为它覆盖的只有第一条指令，调用方必须自行
-模拟或替代原函数返回行为。
+1. 参数与 4 字节对齐校验。
+2. `aarch64::is_bti` / `is_pac_prologue` 决定补丁点偏移。
+3. 读取被覆盖指令；若需要回放且该指令是 PC-relative，拒绝。
+4. 按页向目标两侧探测可用匿名页（`MAP_FIXED_NOREPLACE`），要求
+   `aarch64::branch_reachable` 成立。
+5. 构造分发桩与回放桩；把 relay 页改成 RX 并清 cache。
+6. `aarch64::encode_branch` 编码 `B relay`。
+7. 发布 `out_trampoline`，再原子替换入口指令。
+8. 失败路径 `munmap` relay，避免泄漏未发布的执行内存。
 
 ## 2. `symbol_resolver.cpp`
 
@@ -275,6 +256,7 @@ bool vtable_hook_install(
 - `start` / `end`：映射地址范围。
 - `readable` / `writable` / `executable`：权限位。
 - `path`：映射文件路径。
+- `protection`：解码后的 `PROT_*` 掩码，直接交给 `mprotect`。
 
 `ScanStats` 记录一次扫描结果：
 
@@ -290,14 +272,16 @@ bool vtable_hook_install(
 
 ### 3.3 `/proc/self/maps` 解析
 
-`read_self_maps` 使用 `open(..., O_CLOEXEC)` 打开 maps，再用 `fdopen` 和
-`fgets` 按行读取。每行交给 `parse_maps_line`：
+`read_self_maps`（`utils/proc_maps.cpp`）用 `fopen(..., "re")` 打开 maps 并按行
+读取，每行交给 `parse_maps_line`：
 
 ```text
 start-end perms offset dev inode path
 ```
 
-解析后只保存后续扫描需要的字段。路径前导空格通过 `trim_leading_space` 去掉。
+解析后只保存后续扫描需要的字段，路径前导空格在解析时去掉。这个模块同时被
+`vtable_hook.cpp` 和 `sensor_vtable_patch.cpp` 使用：两份 maps 解析副本曾经同时
+存在，其中一份对页大小、匿名映射和路径尾随空格的假设与另一份不同。
 
 ### 3.4 扫描范围
 
@@ -405,11 +389,12 @@ fallback inline hook 路径：
 
 ```text
 arirang_drm_hook.cpp
-  -> inline_hook_install(...) 或 inline_hook_branch(...)
-      -> validate prologue / branch range
-      -> build trampoline
+  -> inline_hook_branch(...)
+      -> aarch64::is_bti / is_pac_prologue / is_pc_relative
+      -> aarch64::branch_reachable + page probing
+      -> build relay (dispatch stub + replay stub)
       -> mprotect target page
-      -> publish instruction patch
+      -> atomic 32-bit publish
 ```
 
 主线应优先使用 vtable hook，因为它只改数据，不依赖目标函数机器码布局。
@@ -417,6 +402,8 @@ inline hook 只应在确实没有可改写函数表时使用。
 
 ## 5. 维护注意事项
 
+- 修改 `aarch64.cpp` 时，所有改动都应同时补到 `tests/aarch64_test.cpp`——它是纯函数，
+  host 上就能验证编码。
 - 修改 `inline_hook.cpp` 时，必须重新检查 instruction cache、页权限和并发写入顺序。
 - 修改 `symbol_resolver.cpp` 时，必须保留“不加载新库”的语义。
 - 修改 `vtable_hook.cpp` 时，必须先考虑误 patch 风险，再扩大扫描范围。

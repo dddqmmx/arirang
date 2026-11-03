@@ -7,8 +7,8 @@ namespace arirang {
 namespace {
 
 // Immutable process-wide config snapshot. It is seeded once per hooked process
-// during specialization (initialize_runtime_config, called from the install_*
-// paths while the Zygisk Api/companion is still valid) and then only read.
+// during specialization (while the Zygisk Api/companion is still valid) and
+// then only read.
 //
 // There is deliberately no periodic refresh: the only processes that retain
 // this module past specialization are system_server and com.android.phone, both
@@ -19,21 +19,27 @@ namespace {
 // by having the framework re-fork the affected process.
 //
 // Accessed through the legacy std::atomic_*(std::shared_ptr*) free functions
-// rather than std::atomic<std::shared_ptr<>> because the NDK r23b libc++ does
+// rather than std::atomic<std::shared_ptr<>> because NDK r23b's libc++ does
 // not provide the C++20 atomic<shared_ptr> specialization.
-std::shared_ptr<const SubmoduleConfig> config_snapshot;
+std::shared_ptr<const Config> g_snapshot;
 
 } // namespace
 
-void initialize_runtime_config(const SubmoduleConfig &config) {
-    std::shared_ptr<const SubmoduleConfig> snapshot =
-        std::make_shared<SubmoduleConfig>(config);
-    std::atomic_store_explicit(&config_snapshot, std::move(snapshot),
+void RuntimeConfigStore::publish(const Config &config) {
+    // The free atomic_* functions require the exact shared_ptr<const Config>
+    // type, so the const conversion happens through a named local.
+    std::shared_ptr<const Config> next = std::make_shared<Config>(config);
+    std::atomic_store_explicit(&g_snapshot, std::move(next),
                                std::memory_order_release);
 }
 
-std::shared_ptr<const SubmoduleConfig> current_runtime_config() {
-    return std::atomic_load_explicit(&config_snapshot, std::memory_order_acquire);
+std::shared_ptr<const Config> RuntimeConfigStore::snapshot() const {
+    return std::atomic_load_explicit(&g_snapshot, std::memory_order_acquire);
+}
+
+RuntimeConfigStore &runtime_config_store() {
+    static RuntimeConfigStore store;
+    return store;
 }
 
 } // namespace arirang

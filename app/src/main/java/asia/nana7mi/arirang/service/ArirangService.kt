@@ -25,6 +25,7 @@ class ArirangService : Service() {
     private lateinit var callerValidator: CallerValidator
     private lateinit var configProvider: ConfigProvider
     private lateinit var clipboardController: ClipboardController
+    private lateinit var statusSink: StatusReportSink
 
     private val serviceUserId by lazy { Process.myUid() / PER_USER_RANGE }
 
@@ -33,6 +34,7 @@ class ArirangService : Service() {
         callerValidator = CallerValidator(this)
         configProvider = ConfigProvider(this)
         clipboardController = ClipboardController(this)
+        statusSink = StatusReportSink(this)
     }
 
     private val binder = object : IArirangService.Stub() {
@@ -152,6 +154,25 @@ class ArirangService : Service() {
                 .onFailure { Log.e(TAG, "Unable to read config '$configName'", it) }
                 .getOrNull()
             deliverConfig(configCallback, config)
+        }
+
+        /**
+         * Accepts a runtime-status document from an injected process.
+         *
+         * One-way and silent on every failure path: the caller is a hook process
+         * whose only contract with us is "here is what I installed", and a throw
+         * on a oneway transaction is swallowed by Binder anyway -- the hook would
+         * just see nothing. Rejections are logged at most once per call site.
+         */
+        override fun reportRuntimeStatus(producer: String, document: String) {
+            val callingUid = getCallingUid()
+            if (!callerValidator.isTrustedCaller(callingUid)) {
+                Log.w(TAG, "Rejected runtime status from uid=$callingUid producer=$producer")
+                return
+            }
+            if (!statusSink.submit(producer, document)) {
+                Log.w(TAG, "Ignored malformed runtime status from producer=$producer")
+            }
         }
 
         /** Invokes [callback] exactly once, so the client never waits out its timeout. */

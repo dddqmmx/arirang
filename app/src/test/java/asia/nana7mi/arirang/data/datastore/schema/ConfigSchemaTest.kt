@@ -290,6 +290,16 @@ class ConfigSchemaTest {
     }
 
     @Test
+    fun globalConfigSchema_ignoresAFieldThisBuildNoLongerHas() {
+        // A backup taken by a build that still wrote "runtimeVerification" must
+        // import, with the unknown key dropped rather than rejecting the file.
+        val legacy = """{"schemaVersion":1,"lastModified":1,"restrictHotSwitching":true,"runtimeVerification":true}"""
+        val restored = GlobalConfigSchema.fromJson(legacy)
+        assertEquals(true, restored.restrictHotSwitching)
+        assertEquals(1, restored.schemaVersion)
+    }
+
+    @Test
     fun sensorConfigSchema_roundTrip_preservesAllData() {
         val original = SensorConfigSchema(
             enabled = true,

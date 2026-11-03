@@ -75,6 +75,13 @@ object ArirangClient {
     /** 配置 Binder 调用的后台等待上限。 */
     private const val CONFIG_CALL_TIMEOUT_MS = 1_000L
 
+    /**
+     * The largest runtime-status document accepted. Matches the producer-side
+     * ceiling (`status_limits::kMaxDocumentBytes`) and the sink's own check, so a
+     * document that is too big is dropped before it costs a transaction.
+     */
+    private const val MAX_STATUS_DOCUMENT_BYTES = 16 * 1024
+
     /** 管理 App 的剪贴板弹窗自身最多等待 10 秒，客户端额外留少量收尾时间。 */
     private const val CLIPBOARD_CALL_TIMEOUT_MS = 10_500L
 
@@ -271,6 +278,31 @@ object ArirangClient {
     fun autoBindCurrentUser(ctx: Context) {
         if (sService == null && !sBinding) {
             ensureBoundCurrentUser(ctx)
+        }
+    }
+
+    /**
+     * Reports one process's runtime-status document to the manager app.
+     *
+     * Fire-and-forget and deliberately the cheapest call in this class: no bind,
+     * no latch, no wait. The caller is a hook process that has just finished
+     * installing hooks; a status report is worth a few microseconds and never
+     * worth blocking a framework callback. When there is no connection the
+     * report is dropped -- the next dispatch publishes again if anything changed.
+     */
+    fun reportRuntimeStatus(producer: String, document: String) {
+        if (document.toByteArray(Charsets.UTF_8).size > MAX_STATUS_DOCUMENT_BYTES) return
+        val service = sService ?: return
+        try {
+            withCleanCallingIdentity {
+                service.reportRuntimeStatus(producer, document)
+            }
+        } catch (_: DeadObjectException) {
+            clearDeadService(service)
+        } catch (_: Throwable) {
+            // An older manager app (an in-place update has not replaced the
+            // service yet) answers with UnknownTransactionException; there is
+            // nothing to do but let the status layer show "unknown".
         }
     }
 

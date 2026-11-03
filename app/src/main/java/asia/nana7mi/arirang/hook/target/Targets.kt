@@ -6,6 +6,7 @@ import android.os.Binder
 import android.os.IInterface
 import android.os.Process
 import android.os.SystemClock
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.afterHookedMethod
@@ -66,6 +67,16 @@ internal object Targets {
          */
         private val publisher = AtomicReference<Thread?>(null)
 
+        /**
+         * The module each install belongs to, by identity.
+         *
+         * An install that fails is retried on the next discovery, which happens
+         * in a framework callback outside any module's `onHook`. Without the
+         * owner the retry's counters would be dropped, and a hook that succeeded
+         * on the second try would read as never installed.
+         */
+        private val owners = ConcurrentHashMap<(Any) -> Unit, String>()
+
         private val installs = CopyOnWriteArrayList<(Any) -> Unit>()
 
         /**
@@ -83,6 +94,7 @@ internal object Targets {
         private var target: Any? = null
 
         fun add(install: (Any) -> Unit) {
+            HookStatusRecorder.currentModule()?.let { owners[install] = it }
             installs.add(install)
             // Discovery can reach an entry point before another module registers for the same
             // target; that module still has to get its install.
@@ -137,7 +149,14 @@ internal object Targets {
             // Added before the call so a discovery and a late registration racing on the same
             // install cannot both run it; removed again if the install could not do its job.
             if (!completed.add(install)) return true
-            return runCatching { install(discovered) }
+            val owner = owners[install]
+            return runCatching {
+                if (owner != null) {
+                    HookStatusRecorder.runAs(owner) { install(discovered) }
+                } else {
+                    install(discovered)
+                }
+            }
                 .onFailure {
                     completed.remove(install)
                     HookLog.e(HookLog.Module.CORE, "Targets: install for $label failed", it)
@@ -263,6 +282,9 @@ internal object Targets {
     private val deliveredContextInstalls: MutableSet<(Context) -> Unit> =
         Collections.newSetFromMap(ConcurrentHashMap())
 
+    /** The module each context install belongs to, for the same reason as [Waiter.owners]. */
+    private val contextOwners = ConcurrentHashMap<(Context) -> Unit, String>()
+
     @Volatile
     private var applicationContext: Context? = null
 
@@ -285,6 +307,7 @@ internal object Targets {
      * that has already happened, and the phone process's SIM rewrite silently never activates.
      */
     fun onApplicationContext(install: (Context) -> Unit) {
+        HookStatusRecorder.currentModule()?.let { contextOwners[install] = it }
         contextInstalls.add(install)
 
         // A registration that arrives after the Application exists is served now rather than
@@ -323,7 +346,14 @@ internal object Targets {
         // cannot both run it; unmarked again when the install could not do its job, so the next
         // opportunity retries it — the rule [Waiter.run] follows.
         if (!deliveredContextInstalls.add(install)) return
-        runCatching { install(context) }.onFailure {
+        val owner = contextOwners[install]
+        runCatching {
+            if (owner != null) {
+                HookStatusRecorder.runAs(owner) { install(context) }
+            } else {
+                install(context)
+            }
+        }.onFailure {
             deliveredContextInstalls.remove(install)
             HookLog.e(HookLog.Module.CORE, "Targets: application-context install failed", it)
         }

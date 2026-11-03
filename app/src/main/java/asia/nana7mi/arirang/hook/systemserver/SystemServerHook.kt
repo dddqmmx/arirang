@@ -11,6 +11,7 @@ import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.afterHookedMethod
 import asia.nana7mi.arirang.hook.api.HookPackageParam
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.bluetooth.BluetoothConfig
 import asia.nana7mi.arirang.hook.bluetooth.SPOOFED_LOCAL_MAC
@@ -138,6 +139,7 @@ class SystemServerHook : BaseHookModule(matchSystem = true) {
         // __system_property_get, which would require the native property spoofer. The user's
         // configured name is normally served by AdapterProperties.getName() (FuckBluetooth),
         // so this is a best-effort cover for the pre-set-name / early-boot path.
+        HookStatusRecorder.degrade("SystemProperties bridge is best-effort")
         val hook = BluetoothConfig.deviceName.after { config ->
             val key = args[0] as? String ?: return@after
             if (key != "bluetooth.device.default_name") return@after

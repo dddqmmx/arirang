@@ -1,20 +1,10 @@
 #include "jni_utils.hpp"
 
-#include <cstring>
 #include <limits>
 #include <new>
 #include <vector>
 
 namespace arirang {
-
-bool jstring_equals(JNIEnv *env, jstring value, const char *expected) {
-    if (env == nullptr || value == nullptr || expected == nullptr) return false;
-    const char *chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) return false;
-    const bool result = std::strcmp(chars, expected) == 0;
-    env->ReleaseStringUTFChars(value, chars);
-    return result;
-}
 
 jstring new_jstring_utf8(JNIEnv *env, const std::string &value) {
     if (env == nullptr || value.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {

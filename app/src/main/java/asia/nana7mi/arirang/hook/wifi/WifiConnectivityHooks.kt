@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.hook.wifi
 
 import android.net.NetworkInfo
 import android.net.wifi.WifiInfo
+import asia.nana7mi.arirang.hook.caller.Callers
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.afterHookedMethod
@@ -45,7 +46,8 @@ internal class WifiConnectivityHooks {
 
         // Rewrite before capabilities are stored / later parceled to apps.
         HookBridge.hookAllMethods(capabilitiesClass, "setTransportInfo", beforeHookedMethod {
-            val config = WifiConfig.identity.currentOrNull() ?: return@beforeHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@beforeHookedMethod
             val wifiInfo = args.firstOrNull() as? WifiInfo ?: return@beforeHookedMethod
             if (isAlreadySpoofed(wifiInfo, config) || isRedactedWifiInfo(wifiInfo)) {
                 return@beforeHookedMethod
@@ -59,7 +61,8 @@ internal class WifiConnectivityHooks {
         // Same-process callers (system components) that read capabilities in-host.
         HookBridge.hookAllMethods(capabilitiesClass, "getTransportInfo", afterHookedMethod {
             if (hasThrowable()) return@afterHookedMethod
-            val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod
             val wifiInfo = result as? WifiInfo ?: return@afterHookedMethod
             if (isAlreadySpoofed(wifiInfo, config) || isRedactedWifiInfo(wifiInfo)) {
                 return@afterHookedMethod
@@ -73,7 +76,8 @@ internal class WifiConnectivityHooks {
         // NetworkCapabilities also exposes SSID via getSsid() / mSSID on modern Android.
         HookBridge.hookAllMethods(capabilitiesClass, "getSsid", afterHookedMethod {
             if (hasThrowable()) return@afterHookedMethod
-            val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod
             val current = result as? String
             if (!isVisibleSsid(current) ||
                 current?.removeSurrounding("\"") == config.currentSsid
@@ -99,7 +103,8 @@ internal class WifiConnectivityHooks {
         listOf("getSsid", "getBssid").forEach { methodName ->
             HookBridge.hookAllMethods(specifierClass, methodName, afterHookedMethod {
                 if (hasThrowable()) return@afterHookedMethod
-                val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+                val config = WifiConfig.identity.currentOrNull()
+                    ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod
                 when (methodName) {
                     "getSsid" -> {
                         val current = result as? String
@@ -128,7 +133,8 @@ internal class WifiConnectivityHooks {
         // Also rewrite string representation used by dumps/logs and some OEM paths.
         HookBridge.hookAllMethods(specifierClass, "toString", afterHookedMethod {
             if (hasThrowable()) return@afterHookedMethod
-            val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod
             val text = result as? String ?: return@afterHookedMethod
             if (!text.contains("SSID=")) return@afterHookedMethod
             result = text
@@ -141,7 +147,8 @@ internal class WifiConnectivityHooks {
             "writeToParcel",
             object : HookCallback() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    val config = WifiConfig.identity.currentOrNull() ?: return
+                    val config = WifiConfig.identity.currentOrNull()
+                    ?.takeIf { Callers.isSpoofableCaller() } ?: return
                     val specifier = param.thisObject ?: return
                     val originalSsid = runCatching {
                         HookBridge.getObjectField(specifier, "mSsid") as? String
@@ -199,7 +206,8 @@ internal class WifiConnectivityHooks {
         if (!hookedClasses.add(networkInfoClass)) return
 
         HookBridge.hookAllMethods(networkInfoClass, "setExtraInfo", beforeHookedMethod {
-            val config = WifiConfig.identity.currentOrNull() ?: return@beforeHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@beforeHookedMethod
             val networkInfo = thisObject as? NetworkInfo ?: return@beforeHookedMethod
             if (networkInfo.type != TYPE_WIFI) return@beforeHookedMethod
             val current = args.firstOrNull() as? String
@@ -214,7 +222,8 @@ internal class WifiConnectivityHooks {
 
         HookBridge.hookAllMethods(networkInfoClass, "getExtraInfo", afterHookedMethod {
             if (hasThrowable()) return@afterHookedMethod
-            val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+            val config = WifiConfig.identity.currentOrNull()
+                ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod
             val networkInfo = thisObject as? NetworkInfo ?: return@afterHookedMethod
             if (networkInfo.type != TYPE_WIFI) return@afterHookedMethod
             val current = result as? String
@@ -242,7 +251,8 @@ internal class WifiConnectivityHooks {
                 // that unmarshalled a Wi-Fi NetworkInfo saw the real network.
                 // The sibling hooks (mSsid/mBssid) already read raw fields.
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    val config = WifiConfig.identity.currentOrNull() ?: return
+                    val config = WifiConfig.identity.currentOrNull()
+                    ?.takeIf { Callers.isSpoofableCaller() } ?: return
                     val networkInfo = param.thisObject as? NetworkInfo ?: return
                     if (networkInfo.type != TYPE_WIFI) return
                     val current = runCatching {
@@ -293,8 +303,10 @@ internal class WifiConnectivityHooks {
             "writeToParcel",
             object : HookCallback() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    val config = WifiConfig.identity.currentOrNull() ?: return
+                    val config = WifiConfig.identity.currentOrNull()
+                        ?.takeIf { Callers.isSpoofableCaller() } ?: return
                     val wifiInfo = param.thisObject ?: return
+                    if (isFromPlatformBroker(wifiInfo)) return
                     if (isAlreadySpoofed(wifiInfo, config) || isRedactedWifiInfo(wifiInfo)) return
                     val snapshot = captureIdentity(wifiInfo) ?: return
                     applySpoofedIdentity(wifiInfo, config)
@@ -320,6 +332,20 @@ internal class WifiConnectivityHooks {
         val bssid: Any?,
         val macAddress: Any?
     )
+
+    /**
+     * True when [wifiInfo] was produced by the connectivity service, not by the Wi-Fi stack
+     * answering an app.
+     *
+     * `ConnectivityService` builds its own `WifiInfo` and writes it to both the current and the
+     * default network — including the networks the platform tracks for the system UI and for
+     * its own bookkeeping. Parceling those is not an app learning the network, so the identity
+     * rewrite is skipped there.
+     */
+    private fun isFromPlatformBroker(wifiInfo: Any): Boolean =
+        runCatching {
+            HookBridge.getObjectField(wifiInfo, "mNetworkId") as? Int
+        }.getOrNull() == PLATFORM_BROKER_NETWORK_ID
 
     private fun captureIdentity(wifiInfo: Any): WifiIdentitySnapshot? {
         return runCatching {
@@ -426,6 +452,9 @@ internal class WifiConnectivityHooks {
 
     private companion object {
         private const val TYPE_WIFI = 1
+        // ConnectivityManager.NETID_UNSET, the network id ConnectivityService stamps on the
+        // WifiInfo it builds for NetworkCapabilities rather than receiving from the Wi-Fi stack.
+        private const val PLATFORM_BROKER_NETWORK_ID = Int.MIN_VALUE
         private const val UNKNOWN_SSID = "<unknown ssid>"
         private const val WIFI_INFO_RESTORE_KEY = "arirang.wifiInfo.restore"
         private const val NETWORK_INFO_RESTORE_KEY = "arirang.networkInfo.extraInfo.restore"

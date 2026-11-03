@@ -2,6 +2,7 @@
 
 #include "jni_utils.hpp"
 #include "logging.hpp"
+#include "timezone_policy.hpp"
 
 #include <cerrno>
 #include <cinttypes>
@@ -38,24 +39,6 @@ constexpr uint32_t kPropAreaVersion = 0xfc6ed0ab;
 // means the mapping we found is not a property area.
 constexpr size_t kMinPropAreaSize = 128 * 1024;
 constexpr size_t kMaxPropAreaSize = 1024 * 1024;
-
-// Validates [id] against the same grammar the manager app enforces
-// (SystemSettingPrefs.TIME_ZONE_ID: ^[A-Za-z][A-Za-z0-9_+/-]*$, max 64 chars),
-// so a hand-edited config.json and the app UI judge ids identically, and that
-// it fits in the value field WITH its NUL terminator — bionic's writer rejects
-// anything where len >= PROP_VALUE_MAX for exactly this reason.
-bool is_valid_timezone_id(const std::string &id) {
-    if (id.empty() || id.size() > 64 || id.size() >= kPropValueMax) return false;
-    const char first = id[0];
-    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) return false;
-    for (char c : id) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' || c == '+')) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // Locates the /proc/self/maps range [start, end) containing the given pointer.
 // Used to find the shared prop-area VMA that holds the timezone prop_info.
@@ -163,19 +146,6 @@ void clear_java_default_timezone(JNIEnv *env) {
 }
 
 } // namespace
-
-std::string resolve_timezone_for_package(const SubmoduleConfig &config,
-                                         const std::string &package_name) {
-    if (!config.enabled || !config.system_setting_enabled) return {};
-
-    const auto it = config.time_zone_by_package.find(package_name);
-    if (it != config.time_zone_by_package.end()) {
-        // Explicit entry: either this package's override or an empty-string
-        // "exempt from the global" marker.
-        return it->second;
-    }
-    return config.time_zone_global;
-}
 
 bool install_timezone_illusion(JNIEnv *env, const std::string &timezone_id) {
     if (!is_valid_timezone_id(timezone_id)) {

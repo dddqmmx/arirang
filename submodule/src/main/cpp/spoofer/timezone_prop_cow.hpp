@@ -1,6 +1,6 @@
 #pragma once
 
-#include "submodule_config.hpp"
+#include "config.hpp"
 
 #include <jni.h>
 #include <string>
@@ -8,6 +8,9 @@
 namespace arirang {
 
 // Per-app default-time-zone illusion (see submodule/doc/timezone_per_app_research.md).
+//
+// Policy -- which zone a package should see -- lives in timezone_policy.hpp and
+// is tested on the host. This header is only the mechanism that installs it.
 //
 // The default time zone is resolved in-process from the globally-shared
 // `persist.sys.timezone` property, so unlike sensors/locale it cannot be served
@@ -22,13 +25,6 @@ namespace arirang {
 // After it returns the only residue is an anonymous private data page --
 // indistinguishable from a benign mapping state, with no Arirang code or hook
 // left behind. The caller must still `DLCLOSE_MODULE_LIBRARY` out of the app.
-
-// Resolves the effective time zone id for [package_name] from [config].
-// Returns an empty string when the package must keep the real zone (feature
-// disabled, package exempted, or no override). Empty-string map entries mean
-// "exempt from the global"; an absent entry falls back to time_zone_global.
-std::string resolve_timezone_for_package(const SubmoduleConfig &config,
-                                         const std::string &package_name);
 
 // Applies the per-process timezone illusion so this process's default time zone
 // becomes [timezone_id], then clears the Java/ICU default cache.

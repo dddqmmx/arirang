@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
+import asia.nana7mi.arirang.hook.caller.Callers
 import asia.nana7mi.arirang.hook.api.BaseHookModule
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
@@ -13,6 +14,7 @@ import asia.nana7mi.arirang.hook.util.asIntOrNull
 import asia.nana7mi.arirang.hook.util.firstIntOrNull
 import asia.nana7mi.arirang.hook.util.getFieldValue
 import asia.nana7mi.arirang.hook.api.HookPackageParam
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.xposed.MethodHookParam
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -99,6 +101,10 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                     // Application has started, every rewriting site reads [activeConfig] as null.
                     spoofingActive.set(false)
                     hookPhoneProcessSurfaces(param.classLoader)
+                    // The hooks are in place but this process does not act on them
+                    // yet, which is exactly what "degraded" means here: reporting
+                    // ok would claim a rewrite that is still gated off.
+                    HookStatusRecorder.degrade("SIM spoof deferred until the Application starts")
                     HookLog.i(
                         HookLog.Module.SIM,
                         "phone process hook installed enabled=${config.enabled}; " +
@@ -114,7 +120,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private fun hookSystemServerSurfaces(classLoader: ClassLoader) {
         hookTelephonyManagerUniqueIdentifierReaders(classLoader)
         hookServiceStateSurfaces(classLoader)
-        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = false)
+        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true)
         propertyHooks.hookSystemPropertyReaders(classLoader)
         propertyHooks.hookGeneratedTelephonyProperties(classLoader)
         propertyHooks.writeProofTelephonyProperties()
@@ -123,7 +129,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private fun hookPhoneProcessSurfaces(classLoader: ClassLoader) {
         hookPhoneConfigServiceBind()
         hookServiceStateSurfaces(classLoader)
-        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = false)
+        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true)
         hookPhoneInterfaceManager(classLoader)
         hookPhoneSubInfoController(classLoader)
         hookTelephonyManagerUniqueIdentifierReaders(classLoader)
@@ -562,6 +568,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
 
         if (serviceClasses.isEmpty()) {
             HookLog.w(HookLog.Module.SIM, "Subscription service not found for SIM proof")
+            HookStatusRecorder.degrade("no SubscriptionManagerService class")
             return
         }
 
@@ -879,8 +886,9 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private fun shouldRewriteForCaller(externalClientsOnly: Boolean): Boolean {
         if (!externalClientsOnly) return true
 
-        val callingUid = Binder.getCallingUid()
-        return callingUid >= Process.FIRST_APPLICATION_UID && callingUid != Process.myUid()
+        // Spoofing is for apps. The Settings app and SystemUI are how the user inspects the
+        // device, so they must keep reading the real subscription, as must the framework.
+        return Callers.isSpoofableCaller()
     }
 
     private fun shouldShortCircuitInternalSubscriptionIdRead(): Boolean {

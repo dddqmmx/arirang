@@ -74,6 +74,9 @@
             android:name=".ui.activity.AdvancedSettingsActivity"
             android:exported="false" />
         <activity
+            android:name=".ui.activity.RuntimeStatusActivity"
+            android:exported="false" />
+        <activity
             android:name=".ui.activity.ClipboardConfigActivity"
             android:exported="false" />
         <activity

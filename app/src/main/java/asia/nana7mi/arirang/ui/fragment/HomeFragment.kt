@@ -5,11 +5,19 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import asia.nana7mi.arirang.data.status.RuntimeStatusRepository
+import asia.nana7mi.arirang.ui.activity.RuntimeStatusActivity
+import asia.nana7mi.arirang.ui.component.home.StatusSummary
 import asia.nana7mi.arirang.ui.screen.home.HomeScreen
 import asia.nana7mi.arirang.ui.theme.ArirangTheme
+import kotlinx.coroutines.launch
 
 class HomeFragment : Fragment() {
     override fun onCreateView(
@@ -21,13 +29,36 @@ class HomeFragment : Fragment() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 ArirangTheme {
+                    // The repository is a process-wide singleton, so the card and
+                    // the status page can never disagree about the same device.
+                    val snapshot by RuntimeStatusRepository.snapshot.collectAsState()
+                    val summary = StatusSummary.of(snapshot)
                     HomeScreen(
                         activated = isXposedActivation(),
-                        submoduleVersion = submoduleVersion(),
-                        onFeatureClick = ::openFeature
+                        // Only a non-Xposed layer reporting is evidence about the
+                        // submodule itself; the Xposed report only proves the
+                        // module was injected into this app.
+                        submoduleVersion = submoduleVersion(
+                            statusReported = summary?.submoduleReported == true
+                        ),
+                        statusSummary = summary,
+                        onFeatureClick = ::openFeature,
+                        onStatusClick = {
+                            startActivity(
+                                Intent(requireContext(), RuntimeStatusActivity::class.java)
+                            )
+                        }
                     )
                 }
             }
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        val context = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            RuntimeStatusRepository.refresh(context)
         }
     }
 
@@ -40,14 +71,24 @@ class HomeFragment : Fragment() {
         return asia.nana7mi.arirang.data.sync.RemotePreferencesSyncManager.isServiceConnected
     }
 
-    fun submoduleVersion(): String? {
+    /**
+     * The submodule version to show.
+     *
+     * [statusReported] means a status document already proves the submodule is
+     * present, which is a better signal than either of the heuristics below (the
+     * environment variable is snapshotted by ART before fork, so `getenv`
+     * normally fails; and a non-empty config.json only means the app wrote it).
+     */
+    fun submoduleVersion(statusReported: Boolean = false): String? {
         System.getenv("ARIRANG_SUBMODULE_VERSION")?.let { return it }
-        // ART snapshots the process environment in the zygote before fork, so
-        // the marker the module sets during specialize never reaches Java's
-        // getenv. Fall back to the module-managed config file in our own
-        // device-protected storage: it exists only when the root-side
-        // submodule infrastructure has provisioned this app. Submodule and
-        // app are versioned together, so report our own versionName.
+        if (statusReported) {
+            return requireContext().packageManager
+                .getPackageInfo(requireContext().packageName, 0).versionName
+        }
+        // Fallback: the module-managed config file in our own device-protected
+        // storage only exists once the root-side submodule has provisioned this
+        // app. Submodule and app are versioned together, so report our own
+        // versionName.
         return try {
             val dataDir = requireContext().applicationInfo.dataDir.removeSuffix("/")
             // /data/user/0/<pkg> -> /data/user_de/0/<pkg>/files

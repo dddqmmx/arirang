@@ -454,6 +454,26 @@
     <string name="import_failed_message">导入失败：%1$s</string>
     <string name="import_success_restart">导入成功。应用新配置需要重启才能生效。</string>
     <string name="restrict_hot_switching_title">限制实时配置文件</string>
+
+    <!-- Runtime status -->
+    <string name="runtime_status_title">运行状态</string>
+    <string name="runtime_status_summary">查看各层实际装上了什么</string>
+    <string name="status_state_ok">正常</string>
+    <string name="status_state_degraded">降级</string>
+    <string name="status_state_failed">失败</string>
+    <string name="status_state_skipped">未启用</string>
+    <string name="status_state_unknown">未知</string>
+    <string name="status_layer_native">Native</string>
+    <string name="status_layer_xposed">Xposed</string>
+    <string name="status_layer_shell">启动脚本</string>
+    <string name="status_layer_drm">DRM</string>
+    <string name="status_core_title">核心（配置与激活）</string>
+    <string name="status_summary">%1$d 正常 · %2$d 降级 · %3$d 失败 · %4$d 未知</string>
+    <string name="status_no_reports">还没有任何一层上报。请在设备启动并启动过一次应用后再打开本页。</string>
+    <string name="status_unreadable">有 %1$d 份状态文件无法读取</string>
+    <string name="status_stale_producers">以下进程仍在使用上次保存之前的配置：%1$s</string>
+    <string name="status_refresh">刷新</string>
+    <string name="status_updated_at">更新于 %1$s</string>
     <string name="about_source_code_title">源代码</string>
     <string name="about_source_code_content">GitHub 仓库</string>
     <string name="back">返回</string>

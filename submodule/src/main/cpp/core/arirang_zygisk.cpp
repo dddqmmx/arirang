@@ -1,116 +1,98 @@
-#include "zygisk.hpp"
 #include "arirang_build_config.hpp"
 #include "build_spoofer.hpp"
-#include "jni_utils.hpp"
+#include "companion_service.hpp"
+#include "config_source.hpp"
 #include "logging.hpp"
-#include "submodule_config.hpp"
 #include "sensor_spoofer.hpp"
+#include "status_reporter.hpp"
 #include "system_property_spoofer.hpp"
+#include "timezone_policy.hpp"
 #include "timezone_prop_cow.hpp"
+#include "process_role.hpp"
+#include "zygisk.hpp"
 
 #include <cstdlib>
 #include <string>
 
+namespace arirang {
 namespace {
 
-// AOSP Process.PHONE_UID / android.uid.phone. Process-name matching alone is
-// insufficient because an untrusted APK can request a misleading nice name.
-constexpr jint kAndroidPhoneUid = 1001;
+// Per-process presence marker handed to the manager app.
+//
+// Environment variables are per-process: setenv() below writes into THIS
+// forked child before the app starts, and every other app forks its own zygote
+// child that never inherits it. This is the same per-process targeting Zygisk
+// uses to decide inject-vs-skip, applied to reporting "the submodule is
+// installed" back to the manager.
+//
+// Deliberately NOT a system property or shared file: those are globally
+// readable and would leak module presence to the very apps being spoofed.
+constexpr const char *kPresenceEnvVar = "ARIRANG_SUBMODULE_VERSION";
+
+// Reads a zygote-provided jstring into `out`. Clears (and ignores) any pending
+// exception: a failed read must not leave the VM dirty for the app's own code.
+std::string read_string(JNIEnv *env, jstring value) {
+    if (env == nullptr || value == nullptr) return {};
+    const char *chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return {};
+    }
+    std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+// app_data_dir is "<user-dir>/<pkg>"; the package is its last component.
+std::string package_from_data_dir(const std::string &data_dir) {
+    const size_t slash = data_dir.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 >= data_dir.size()) return {};
+    return data_dir.substr(slash + 1);
+}
 
 } // namespace
 
 class ArirangZygisk final : public zygisk::ModuleBase {
 public:
+    // onLoad deliberately does no work.
+    //
+    // It runs in every forked process, which is why preAppSpecialize has to
+    // DLCLOSE the module out of ordinary apps. Reading the config and
+    // JNI-writing android.os.Build here therefore did both in every
+    // third-party app's VM before that unload decision was made: a disk read
+    // and ~15 static field writes on every cold start, plus per-process
+    // identity spoofing in apps this module is explicitly not allowed to touch.
+    // See the MANDATORY DESIGN COMPLIANCE note in preAppSpecialize -- global
+    // Build/property identity is resetprop.sh's job, and it already spoofs
+    // ro.product.* and ro.build.fingerprint at boot.
+    //
+    // Config loading and Build spoofing happen only in the two processes the
+    // module actually stays resident in: com.android.phone and system_server.
     void onLoad(zygisk::Api *api, JNIEnv *env) override {
         api_ = api;
         env_ = env;
         if (api_ == nullptr || env_ == nullptr) {
-            arirang::log_warn("onLoad: Zygisk API or JNIEnv unavailable; module disabled for this process");
-            return;
-        }
-        // Deliberately does no work here.
-        //
-        // onLoad runs in every forked process, which is why preAppSpecialize has
-        // to DLCLOSE the module out of ordinary apps below. Reading the config
-        // and JNI-writing android.os.Build here therefore did both in every
-        // third-party app's VM before that unload decision was made: a disk read
-        // and ~15 static field writes on every cold start, plus per-process
-        // identity spoofing in apps this module is explicitly not allowed to
-        // touch. See the MANDATORY DESIGN COMPLIANCE note in preAppSpecialize --
-        // global Build/property identity is resetprop.sh's job, and it already
-        // spoofs ro.product.* and ro.build.fingerprint at boot.
-        //
-        // Config loading and Build spoofing now happen only in the two processes
-        // the module actually stays resident in: com.android.phone and
-        // system_server.
-    }
-
-    /**
-     * Loads the submodule config once per process.
-     *
-     * Prefers direct disk config because it is available even if the Zygisk
-     * companion socket is unavailable in this implementation, falling back to
-     * the companion where the module process cannot read the app-owned paths.
-     */
-    void ensure_config_loaded() {
-        if (config_loaded_) return;
-        config_loaded_ = true;
-        if (!arirang::load_config_from_disk(config_)) {
-            arirang::load_config_from_companion(api_, config_);
+            log_warn("onLoad: Zygisk API or JNIEnv unavailable; module disabled for this process");
         }
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
-        // nice_name is the process name Zygisk is about to specialize into.
-        // Copy it while the JNIEnv/string is still valid; later callbacks only
-        // use the cached std::string.
-        current_app_process_.clear();
-        current_app_package_.clear();
-        current_app_timezone_.clear();
-        keep_module_loaded_in_app_ = false;
-        if (env_ != nullptr && args != nullptr && args->nice_name != nullptr) {
-            const char *nice_name = env_->GetStringUTFChars(args->nice_name, nullptr);
-            if (nice_name != nullptr) {
-                current_app_process_ = nice_name;
-                env_->ReleaseStringUTFChars(args->nice_name, nice_name);
-            } else if (env_->ExceptionCheck()) {
-                env_->ExceptionClear();
-            }
-        }
-        // The package name comes from the app data dir, NOT the process name:
-        // background/isolated/multi-process come through as "<pkg>:<service>"
-        // or "<pkg>:push", so matching `nice_name` alone would miss every
-        // non-main process of a spoofed app. app_data_dir is "<user-dir>/<pkg>".
-        if (env_ != nullptr && args != nullptr && args->app_data_dir != nullptr) {
-            const char *data_dir = env_->GetStringUTFChars(args->app_data_dir, nullptr);
-            if (data_dir != nullptr) {
-                const std::string dir(data_dir);
-                const size_t slash = dir.find_last_of('/');
-                if (slash != std::string::npos && slash + 1 < dir.size()) {
-                    current_app_package_ = dir.substr(slash + 1);
-                }
-                env_->ReleaseStringUTFChars(args->app_data_dir, data_dir);
-            } else if (env_->ExceptionCheck()) {
-                env_->ExceptionClear();
-            }
+        reset_app_state();
+        if (args == nullptr) {
+            role_ = ProcessRole::kOrdinaryApp;
+            return;
         }
 
-        // Process-local presence marker, delivered ONLY to the manager app.
-        //
-        // Environment variables are per-process: setenv() below writes into THIS
-        // forked child before the app starts, and every other app forks its own
-        // zygote child that never inherits it. This is the same per-process
-        // targeting Zygisk uses to decide inject-vs-skip, applied to reporting
-        // "the submodule is installed" back to the manager.
-        //
-        // Deliberately NOT a system property or shared file: those are globally
-        // readable and would leak module presence to the very apps being spoofed.
-        if (args != nullptr &&
-            current_app_package_ == arirang::kApplicationId &&
-            args->uid >= 10000 && args->uid < 90000) {
-            setenv("ARIRANG_SUBMODULE_VERSION", arirang::kModuleVersion, 1);
+        ProcessIdentity identity;
+        identity.process_name = read_string(env_, args->nice_name);
+        identity.package_name = package_from_data_dir(read_string(env_, args->app_data_dir));
+        identity.uid = args->uid;
+        role_ = classify_app_process(identity, kApplicationId);
+
+        if (role_ == ProcessRole::kManagerApp) {
+            setenv(kPresenceEnvVar, kModuleVersion, 1);
         }
-        
+
         /* 
          * MANDATORY DESIGN COMPLIANCE: Arirang is a system-level privacy model.
          * 
@@ -119,7 +101,7 @@ public:
          * 2. Global property protection (e.g. build info, serials) MUST be handled via 
          *    system-level modifications (like resetprop in post-fs-data.sh) rather than 
          *    per-process hooks.
-         * 3. Hooks are reserved EXCLUSIVELY for framework-level components that serve
+         * 3. Hooks are reserved EXCLUSIVELY for framework-level components that serve 
          *    as data providers (e.g., com.android.phone for SIM/IMEI data).
          *
          * The per-app time zone feature (§4) is the one deliberate exception whose
@@ -128,93 +110,259 @@ public:
          * every forked process anyway, then lets DLCLOSE remove the module. See
          * timezone_prop_cow.cpp and the research doc.
          */
-        keep_module_loaded_in_app_ = args != nullptr &&
-                                     args->uid == kAndroidPhoneUid &&
-                                     current_app_process_ == "com.android.phone";
-                                     
-        if (!keep_module_loaded_in_app_) {
-            // Ordinary app: load the config to decide whether THIS package has a
-            // time zone override. In an ordinary app the disk read fails (the
-            // app cannot open the manager's private config paths), so the
-            // companion serves a trimmed, secret-free timezone view. DLCLOSE is
-            // deferred to postAppSpecialize so the CoW can run against the final
-            // credentialed address space before the module is unloaded.
-            ensure_config_loaded();
-            // Policy: skip isolated processes (webview/sandbox services, uid
-            // >= AID_ISOLATED_START 90000). They do not own a meaningful
-            // package identity and are not a real user-facing timezone consumer.
-            constexpr jint kAidIsolatedStart = 90000;
-            if (!current_app_package_.empty() && (args == nullptr || args->uid < kAidIsolatedStart)) {
-                current_app_timezone_ = arirang::resolve_timezone_for_package(
-                    config_, current_app_package_);
-            }
-            return;
-        }
-        // Only the phone process gets this far, so the config read happens there
-        // rather than in every app.
-        ensure_config_loaded();
+        load_config_once();
+
+        if (keeps_module_resident(role_)) return;
+
+        // Ordinary app: resolve this package's time zone override now, while
+        // the config snapshot is in hand. DLCLOSE is deferred to
+        // postAppSpecialize so the CoW can run against the final credentialed
+        // address space before the module is unloaded.
+        //
+        // Isolated processes (uid >= AID_ISOLATED_START) are skipped on
+        // purpose: they do not own a meaningful package identity, so the
+        // app_data_dir-derived package name would be an implementation detail
+        // of whatever sandboxed service spawned them, not a user-facing app.
+        if (role_ == ProcessRole::kIsolatedApp || identity.package_name.empty()) return;
+        app_timezone_ = resolve_timezone_for_package(config_, identity.package_name);
     }
 
     void preServerSpecialize(zygisk::ServerSpecializeArgs *) override {
-        ensure_config_loaded();
+        role_ = ProcessRole::kSystemServer;
+        load_config_once();
         // Some Zygisk implementations used by KernelSU Next keep the module
-        // mapped in system_server but do not reliably call postServerSpecialize.
-        // Install the SensorService vtable hooks before specialization instead.
+        // mapped in system_server but do not reliably call
+        // postServerSpecialize. Install the SensorService hooks before
+        // specialization instead.
         if (config_.sensor_config_enabled) {
-            arirang::install_sensor_spoofer(api_, env_, config_, true);
+            sensor_result_ = install_sensor_spoofer(api_, env_, config_, true);
         }
-        arirang::log_info("preServerSpecialize: installed early system_server hooks");
+        log_info("preServerSpecialize: installed early system_server hooks");
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
-        if (keep_module_loaded_in_app_) {
-            // The phone process owns several telephony property write/read paths.
-            // Keep hooks here source-level so third-party apps observe spoofed data
-            // through normal framework IPC rather than by being injected.
-            ensure_config_loaded();
-            arirang::spoof_build_fields(env_, config_);
-            arirang::install_system_property_spoofer(api_, env_, config_, true);
-            arirang::log_info(std::string("installed phone process native hooks"));
+        if (role_ == ProcessRole::kPhoneProcess) {
+            // The phone process owns several telephony property write/read
+            // paths. Keep hooks here source-level so third-party apps observe
+            // spoofed data through normal framework IPC rather than by being
+            // injected.
+            load_config_once();
+            const BuildSpoofResult build = spoof_build_fields(env_, config_);
+            const PropertySpooferResult property =
+                install_system_property_spoofer(api_, env_, config_, true);
+            log_info("installed phone process native hooks");
+            publish_status("phone", build, &property, nullptr);
             return;
         }
 
-        // Ordinary app: apply the per-process timezone illusion if this package
-        // has an override, then always unload the module (unchanged policy).
-        if (!current_app_timezone_.empty()) {
-            arirang::install_timezone_illusion(env_, current_app_timezone_);
+        // The manager app itself: this is the one process that may write the
+        // app's private status directory, because at this point it already runs
+        // as the app. It is also the app's best evidence that the submodule is
+        // alive in its own process.
+        //
+        // It still gets the per-app time zone illusion first: the app is an
+        // ordinary app for that purpose, so it must see the value its
+        // configuration asks for like any other app would.
+        if (role_ == ProcessRole::kManagerApp) {
+            manager_timezone_applied_ = !app_timezone_.empty() &&
+                install_timezone_illusion(env_, app_timezone_);
+            publish_app_status_for_manager();
+            unload_module();
+            return;
         }
-        if (api_ != nullptr) {
-            api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+
+        // Ordinary app: apply the per-process time zone illusion if this
+        // package has an override, then always unload the module. Ordinary apps
+        // do not report: their only installed artefact is the CoW above, and
+        // they are not a process the app can ask about.
+        if (!app_timezone_.empty()) {
+            install_timezone_illusion(env_, app_timezone_);
         }
+        unload_module();
     }
 
     void postServerSpecialize(const zygisk::ServerSpecializeArgs *) override {
-        ensure_config_loaded();
-        arirang::log_info(std::string("postServerSpecialize: enter sensor_enabled=") +
-                          (config_.sensor_config_enabled ? "true" : "false"));
-        arirang::spoof_build_fields(env_, config_);
-        arirang::install_system_property_spoofer(api_, env_, config_, true);
+        load_config_once();
+        log_info(std::string("postServerSpecialize: enter sensor_enabled=") +
+                 (config_.sensor_config_enabled ? "true" : "false"));
+        const BuildSpoofResult build = spoof_build_fields(env_, config_);
+        const PropertySpooferResult property =
+            install_system_property_spoofer(api_, env_, config_, true);
         if (config_.sensor_config_enabled) {
             // SensorService lives in system_server on current target builds.
             // Installing here makes sensor-list and sensor-event spoofing apply
             // to every app through the normal SensorManager service.
-            arirang::install_sensor_spoofer(api_, env_, config_, true);
+            sensor_result_ = install_sensor_spoofer(api_, env_, config_, true);
         } else {
-            arirang::log_info("postServerSpecialize: sensor disabled by config, skipping");
+            log_info("postServerSpecialize: sensor disabled by config, skipping");
         }
-        arirang::log_info("installed system_server native hooks");
+        log_info("installed system_server native hooks");
+        publish_status("system_server", build, &property, &sensor_result_);
     }
 
 private:
+    void reset_app_state() {
+        role_ = ProcessRole::kOrdinaryApp;
+        app_timezone_.clear();
+        config_loaded_ = false;
+        sensor_result_ = SensorSpooferResult();
+        manager_timezone_applied_ = false;
+        loaded_ok_ = false;
+        loaded_error_ = ConfigError::kNoSource;
+    }
+
+    // Builds this process's status report from what the installers returned.
+    StatusReport build_status_report(const BuildSpoofResult &build,
+                                     const PropertySpooferResult *property,
+                                     const SensorSpooferResult *sensor) const {
+        StatusReport report;
+        if (config_loaded_ && loaded_ok_) {
+            report.set_config(loaded_);
+        } else {
+            report.set_config_failure(loaded_error_);
+        }
+
+        if (build.enabled) {
+            report.add("device_info", "build_fields",
+                       build.complete() ? StatusState::kOk : StatusState::kDegraded,
+                       std::to_string(build.applied) + "/" + std::to_string(build.expected));
+        } else {
+            report.add("device_info", "build_fields", StatusState::kSkipped, "disabled");
+        }
+
+        if (property != nullptr) {
+            if (!property->active) {
+                report.add("device_info", "property_reads", StatusState::kSkipped, "inactive");
+            } else {
+                report.add("device_info", "property_reads",
+                           property->complete() ? StatusState::kOk : StatusState::kDegraded,
+                           "installed=" + std::to_string(property->installed()) + "/" +
+                               std::to_string(property->attempted()));
+            }
+        }
+
+        if (sensor != nullptr) {
+            if (!sensor->active) {
+                report.add("sensor", "sensor_list", StatusState::kSkipped, "not system_server");
+            } else if (!sensor->enabled) {
+                report.add("sensor", "sensor_list", StatusState::kSkipped, "disabled");
+            } else {
+                report.add("sensor", "sensor_list",
+                           sensor->on_transact ? StatusState::kOk : StatusState::kFailed,
+                           sensor->on_transact ? "onTransact+vtable" : "onTransact missing");
+                report.add("sensor", "sensor_precision",
+                           sensor->send_objects ? StatusState::kOk : StatusState::kFailed,
+                           sensor->send_objects ? "sendObjects" : "sendObjects missing");
+            }
+        }
+        return report;
+    }
+
+    // Phone and system_server cannot write the app's private directory (DAC +
+    // SELinux MLS), so they publish into the root-owned spool. A failure here is
+    // silent by contract: the hooked process must behave identically whether or
+    // not the status file landed.
+    void publish_status(const char *producer, const BuildSpoofResult &build,
+                        const PropertySpooferResult *property,
+                        const SensorSpooferResult *sensor) {
+        const StatusReport report = build_status_report(build, property, sensor);
+        if (!publish_spool_status(report, producer)) {
+            log_warn(std::string("status: could not publish the ") + producer + " report");
+        }
+    }
+
+    // The manager app's own report goes straight into its private directory; if
+    // the directory is not there yet (first launch after install, because
+    // Application.onCreate has not run), the write simply fails and the next
+    // launch succeeds.
+    void publish_app_status_for_manager() {
+        StatusReport report = build_status_report(BuildSpoofResult(), nullptr, nullptr);
+        if (app_timezone_.empty()) {
+            report.add("system_setting", "time_zone", StatusState::kSkipped, "no override");
+        } else if (manager_timezone_applied_) {
+            report.add("system_setting", "time_zone", StatusState::kOk, app_timezone_);
+        } else {
+            // `install_timezone_illusion` fails closed; saying "ok" here would
+            // claim a CoW that was never installed.
+            report.add("system_setting", "time_zone", StatusState::kFailed, "cow failed");
+        }
+        if (!publish_app_status(report)) {
+            log_warn("status: could not publish the manager app report");
+        }
+    }
+
+    // Loads the config once per process.
+    //
+    // Prefers direct disk config: it is available even when the companion
+    // socket cannot be used, and in the two processes that keep the module the
+    // uid is privileged enough to read it. Ordinary apps cannot open the
+    // app-owned paths, so the companion serves them a trimmed, secret-free
+    // timezone view instead.
+    void load_config_once() {
+        if (config_loaded_) return;
+        config_loaded_ = true;
+
+        LoadedConfig loaded = load_config_from_disk();
+        if (!loaded.ok()) {
+            // The companion is the fallback for processes that cannot read the
+            // app's private directory -- every ordinary app, and any privileged
+            // process that boots before the file is readable. It is tried even
+            // when the disk copy parsed but was rejected: an ordinary app is
+            // served a trimmed view, so the same rejection does not apply to it.
+            LoadedConfig from_companion = load_config_from_companion(api_);
+            if (from_companion.ok()) loaded = std::move(from_companion);
+        }
+
+        loaded_error_ = loaded.error;
+        loaded_ok_ = loaded.ok();
+        if (!loaded.ok()) {
+            log_warn(std::string("submodule config unavailable (") +
+                     config_error_name(loaded.error) + "); using compiled-in defaults");
+            config_ = Config();
+            return;
+        }
+        log_config_summary(loaded);
+        config_ = std::move(loaded.config);
+        loaded_ = std::move(loaded);
+    }
+
+    static void log_config_summary(const LoadedConfig &loaded) {
+        const Config &config = loaded.config;
+        log_info(
+            std::string("loaded submodule config from ") + loaded.source +
+            " uniqueIdentifierEnabled=" + (config.unique_identifier_enabled ? "true" : "false") +
+            " widevineLen=" + std::to_string(config.widevine_id.size()) +
+            " locationConfigVersion=" + std::to_string(config.location_config_version) +
+            " wifiConfigVersion=" + std::to_string(config.wifi_config_version) +
+            " sensorConfigEnabled=" + (config.sensor_config_enabled ? "true" : "false") +
+            " sensorBlacklist=" + std::to_string(config.sensor_blacklist.size()) +
+            " sensorOverrides=" + std::to_string(config.sensor_overrides.size()) +
+            " sensorInjections=" + std::to_string(config.sensor_injections.size()) +
+            " systemSettingEnabled=" + (config.system_setting_enabled ? "true" : "false") +
+            " timeZoneByPackage=" + std::to_string(config.time_zone_by_package.size()));
+    }
+
+    void unload_module() {
+        if (api_ != nullptr) api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+    }
+
     zygisk::Api *api_ = nullptr;
     JNIEnv *env_ = nullptr;
-    arirang::SubmoduleConfig config_;
-    std::string current_app_process_;
-    std::string current_app_package_;
-    std::string current_app_timezone_;
-    bool keep_module_loaded_in_app_ = false;
+    Config config_;
+    ProcessRole role_ = ProcessRole::kOrdinaryApp;
+    std::string app_timezone_;
     bool config_loaded_ = false;
+    // What load_config_once established, kept for the status report: the
+    // document must be able to say "defaults, because syntax" rather than only
+    // "ok".
+    LoadedConfig loaded_;
+    bool loaded_ok_ = false;
+    ConfigError loaded_error_ = ConfigError::kNoSource;
+    SensorSpooferResult sensor_result_;
+    bool manager_timezone_applied_ = false;
 };
 
 REGISTER_ZYGISK_MODULE(ArirangZygisk)
 REGISTER_ZYGISK_COMPANION(arirang::companion_handler)
+
+} // namespace arirang

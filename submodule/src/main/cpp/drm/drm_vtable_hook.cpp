@@ -16,29 +16,23 @@
 // instruction encodings. It will NOT work on x86, x86_64, or ARM32.
 
 #include "drm_hook_entry.hpp"
+#include "drm_plugin_targets.hpp"
 #include "drm_symbol_classifier.hpp"
 #include "logging.hpp"
 #include "symbol_resolver.hpp"
 #include "vtable_hook.hpp"
 
 #include <android/log.h>
-#include <dlfcn.h>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
 
 namespace {
 
 constexpr const char *kSymbolNeedle = "getPropertyByteArray";
 
-const char *const kCandidateLibraries[] = {
-    "/vendor/lib64/mediadrm/libwvdrmengine.so",
-    "/vendor/lib64/libwvhidl.so",
-    "/vendor/lib64/libwvaidl.so",
-    "/system/lib64/mediadrm/libwvdrmengine.so",
-    nullptr,
-};
+// The HAL loads its plugin lazily; this is how long the vtable strategy waits
+// for it before reporting failure and letting the inline fallback take over.
+constexpr int kPollTimeoutMs = 60 * 1000;
 
 } // anonymous namespace
 
@@ -104,23 +98,13 @@ bool install_hook_in_library(const char *library_path) {
 }
 
 bool poll_libraries() {
-    for (int attempt = 0; attempt < 120; ++attempt) {
-        for (const char *const *p = kCandidateLibraries; *p != nullptr; ++p) {
-            const char *path = *p;
-            struct stat st{};
-            if (stat(path, &st) != 0) continue;
-            void *handle = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
-            if (handle == nullptr) continue;
-            dlclose(handle);
-
-            if (install_hook_in_library(path)) {
-                return true;
-            }
-        }
-        usleep(500 * 1000);
+    const bool hooked = arirang::drm_plugin::poll_candidates(
+        [](const char *path, void *) { return install_hook_in_library(path); }, nullptr,
+        kPollTimeoutMs);
+    if (!hooked) {
+        arirang::log_warn("drm_vtable: Widevine plugin .so never appeared; giving up");
     }
-    arirang::log_warn("drm_vtable: Widevine plugin .so never appeared; giving up");
-    return false;
+    return hooked;
 }
 
 } // namespace drm_vtable

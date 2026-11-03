@@ -1,6 +1,7 @@
 #include "symbol_resolver.hpp"
 
 #include "logging.hpp"
+#include "path_utils.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -50,19 +51,6 @@ uintptr_t rebase_dynamic_pointer(uintptr_t load_base, Elf64_Addr addr) {
 bool is_function_symbol(unsigned char info) {
     const unsigned char type = ELF64_ST_TYPE(info);
     return type == STT_FUNC || type == STT_GNU_IFUNC;
-}
-
-bool path_matches(const char *full, const char *needle) {
-    if (full == nullptr || needle == nullptr) return false;
-    if (std::strcmp(full, needle) == 0) return true;
-
-    // 调用方通常传完整 vendor 路径，但 /proc/linker 侧有时只保留 basename。
-    // 因此先精确匹配，失败后再按文件名匹配。
-    const char *full_base = std::strrchr(full, '/');
-    const char *needle_base = std::strrchr(needle, '/');
-    full_base = full_base ? full_base + 1 : full;
-    needle_base = needle_base ? needle_base + 1 : needle;
-    return std::strcmp(full_base, needle_base) == 0;
 }
 
 const Elf64_Dyn *find_dynamic_segment(const dl_phdr_info *info, uintptr_t load_base) {
