@@ -20,7 +20,6 @@ This document provides in-depth technical documentation for all features current
 - [VPN Status Masking](#vpn-status-masking)
 - [Language & Time Zone Masking](#language--time-zone-masking)
 - [Hook Log Controls](#hook-log-controls)
-- [Runtime Status](#runtime-status)
 
 ---
 
@@ -160,16 +159,3 @@ This document provides in-depth technical documentation for all features current
 ### Hook Log Controls
 - **Status**: Available
 - **Description**: Granular toggle controls to enable or disable LSPosed log output on a per-hook-module basis (Core, Clipboard, GMS, Location, Package List, Settings Provider, SIM, Wi-Fi, Unique Identifiers, and Service Bridge) to reduce logcat noise.
-
----
-
-### Runtime Status
-- **Status**: Available
-- **Description**: One page listing every feature with what the layers actually installed — **working**, **degraded**, **failed**, **off** or **unknown** — and which layer reported it (Native, Xposed, Boot scripts, DRM). A row expands to the individual components and to the reason a hook degraded.
-- **What it answers**:
-  - Did the native module read the configuration this app just wrote, and which version? (`config.source` and `documentVersion` in the native report; a process still on an older snapshot is called out by name.)
-  - Did a boot phase fail? `resetprop`, the vendor bind and the Widevine staging each report their own outcome.
-  - Did a hook install only partly — a class that does not exist on this ROM, a method that was renamed, a best-effort bridge?
-  - Did the DRM hook fall back from the vtable strategy to the inline one?
-- **Scope**: `system_server`, `com.android.phone`, the manager app and the boot scripts report. GMS, Wi-Fi and Bluetooth are injected but do not hold a connection to the manager app, so they show **unknown** rather than causing a new bind from those processes.
-- **Freshness**: a report from another boot is discarded, so a stale "working" is never shown after a reboot.

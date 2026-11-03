@@ -85,9 +85,9 @@ falls back to compiled-in defaults.
 
 ## Runtime status
 
-Each layer reports what it actually installed, so the manager app can show
-"working", "degraded", "failed", "off" or "unknown" per feature instead of
-inferring health from `config.json` existing.
+Each layer reports what it actually installed — "working", "degraded", "failed",
+"off" or "unknown" per feature — instead of relying on `config.json` existing as
+a health signal.
 
 - **Document.** One schema-versioned JSON object per producer, listing
   `(feature, component, state, detail)` entries and the `config.json` version the
@@ -101,13 +101,14 @@ inferring health from `config.json` existing.
   over the Binder connection it already holds. Xposed hooks in those two
   processes report directly via `IArirangService.reportRuntimeStatus`.
 - **Freshness.** `boot` decides it: a document from another boot is discarded
-  rather than shown as current.
+  rather than treated as current.
 - **Failure.** Every write is best-effort and silent. A layer that cannot report
   shows "unknown", which is never rendered as "working".
 
-The full rationale, the SELinux rules and the channel table are in
-[`submodule/doc/status_design.md`](../submodule/doc/status_design.md); what the
-page shows is described in [`docs/features.md`](features.md).
+Nothing in the manager app reads these documents today: the status page that
+rendered them was removed, and the reports stay on disk for whichever consumer
+comes next. The full rationale, the SELinux rules and the channel table are in
+[`submodule/doc/status_design.md`](../submodule/doc/status_design.md).
 
 ## Tests
 

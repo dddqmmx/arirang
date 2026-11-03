@@ -8,7 +8,7 @@ import asia.nana7mi.arirang.data.config.ConfigIds
  * Both sides must agree on these names: a producer writes them into a status
  * document and this layer decides what each one means. The C++ side is the
  * authority (its allowlist is what a producer can emit); anything here that the
- * native policy does not know is dropped rather than rendered.
+ * native policy does not know is dropped.
  */
 enum class StatusLayer(val wireName: String) {
     NATIVE("native"),
@@ -62,8 +62,8 @@ enum class StatusState(val wireName: String) {
 /**
  * The known (feature, component) pairs, mirroring the C++ allowlist.
  *
- * A pair outside this map is dropped by the decoder instead of surfacing as a
- * blank row, so a typo in a producer can never invent a component in the UI.
+ * A pair outside this map is dropped by the decoder, so a typo in a producer can
+ * never invent a component.
  */
 object StatusComponents {
     val byFeature: Map<String, Set<String>> = mapOf(
@@ -89,7 +89,7 @@ object StatusComponents {
         byFeature[feature]?.contains(component) == true
 }
 
-/** Feature identifiers that are not managed configs but still roll up into a row. */
+/** Feature identifiers that are not managed configs. */
 object FeatureIds {
     const val CORE = "core"
 }
@@ -115,28 +115,4 @@ object StatusProducers {
     private val NAME = Regex("^[a-z][a-z0-9_.-]{0,31}$")
 
     fun isValid(name: String): Boolean = NAME.matches(name)
-}
-
-/** Every feature the status page can show a row for, in display order. */
-object StatusFeatures {
-    /**
-     * The rows the page shows, in display order.
-     *
-     * `core` is first because it carries the one answer nothing else gives:
-     * whether the native layer read the config the app wrote.
-     */
-    val ordered: List<String> = listOf(
-        FeatureIds.CORE,
-        ConfigIds.CLIPBOARD,
-        ConfigIds.PACKAGE_LIST,
-        ConfigIds.SENSOR,
-        ConfigIds.BLUETOOTH,
-        ConfigIds.WIFI,
-        ConfigIds.SIM,
-        ConfigIds.LOCATION,
-        ConfigIds.DEVICE_INFO,
-        ConfigIds.UNIQUE_IDENTIFIER,
-        ConfigIds.VPN_STATUS,
-        ConfigIds.SYSTEM_SETTING
-    )
 }

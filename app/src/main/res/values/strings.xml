@@ -93,25 +93,6 @@
     <string name="restrict_hot_switching_summary">Only install hooks if feature is enabled at app start. Prevents background overhead but requires restart to apply changes</string>
 
     <!-- Runtime status -->
-    <string name="runtime_status_title">Runtime status</string>
-    <string name="runtime_status_summary">See what each layer actually installed</string>
-    <string name="status_state_ok">Working</string>
-    <string name="status_state_degraded">Degraded</string>
-    <string name="status_state_failed">Failed</string>
-    <string name="status_state_skipped">Off</string>
-    <string name="status_state_unknown">Unknown</string>
-    <string name="status_layer_native">Native</string>
-    <string name="status_layer_xposed">Xposed</string>
-    <string name="status_layer_shell">Boot scripts</string>
-    <string name="status_layer_drm">DRM</string>
-    <string name="status_core_title">Core (config &amp; activation)</string>
-    <string name="status_summary">%1$d working · %2$d degraded · %3$d failed · %4$d unknown</string>
-    <string name="status_no_reports">No layer has reported yet. Open this page after the device has booted and the app has started once.</string>
-    <string name="status_unreadable">%1$d status document(s) could not be read</string>
-    <string name="status_stale_producers">Some processes are still using the configuration from before your last save: %1$s</string>
-    <string name="status_refresh">Refresh</string>
-    <string name="status_updated_at">Updated %1$s</string>
-
     <string name="slot_title_text">%1$d. SIM Slot</string>
 
     <string name="title_activity_init">Initialization</string>

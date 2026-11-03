@@ -9,7 +9,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
 import asia.nana7mi.arirang.ui.activity.AdvancedSettingsActivity
-import asia.nana7mi.arirang.ui.activity.RuntimeStatusActivity
 import asia.nana7mi.arirang.ui.screen.settings.SettingsScreen
 import asia.nana7mi.arirang.ui.theme.ArirangTheme
 
@@ -27,9 +26,6 @@ class SettingsFragment : Fragment() {
                     SettingsScreen(
                         onNavigateToAdvanced = {
                             startActivity(Intent(requireContext(), AdvancedSettingsActivity::class.java))
-                        },
-                        onNavigateToStatus = {
-                            startActivity(Intent(requireContext(), RuntimeStatusActivity::class.java))
                         }
                     )
                 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
@@ -48,8 +47,7 @@ import kotlin.system.exitProcess
 
 @Composable
 fun SettingsScreen(
-    onNavigateToAdvanced: () -> Unit,
-    onNavigateToStatus: () -> Unit = {}
+    onNavigateToAdvanced: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -156,12 +154,6 @@ fun SettingsScreen(
 
         item {
             SettingsSection(title = stringResource(R.string.global_settings_title)) {
-                SettingCard(
-                    title = stringResource(R.string.runtime_status_title),
-                    summary = stringResource(R.string.runtime_status_summary),
-                    icon = Icons.Default.FactCheck,
-                    onClick = onNavigateToStatus
-                )
                 SettingCard(
                     title = stringResource(R.string.advanced_settings_title),
                     summary = stringResource(R.string.advanced_settings_summary),

@@ -302,7 +302,7 @@ object ArirangClient {
         } catch (_: Throwable) {
             // An older manager app (an in-place update has not replaced the
             // service yet) answers with UnknownTransactionException; there is
-            // nothing to do but let the status layer show "unknown".
+            // nothing useful to do with the answer.
         }
     }
 

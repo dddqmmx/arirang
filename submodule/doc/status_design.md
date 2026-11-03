@@ -7,9 +7,13 @@ fail, degrade, or skip an install and the only trace was a log line — plus a
 mirror file the app cannot read.
 
 This layer gives every producer a way to say what it actually installed, and
-gives the app one place to read it. It also closes the loop on the config: a
+gives a single directory to read it from. It also closes the loop on the config: a
 document records which `config.json` the process loaded, so "did the native
 layer read what I just saved" finally has an answer.
+
+The manager app no longer reads these documents: the status page that rendered
+them was removed. The producers, the spool and the relay remain, so a future
+reader has the data already collected.
 
 ## The constraint that shapes everything
 
@@ -104,8 +108,7 @@ Rules that both implementations hold to:
 ## Freshness
 
 `boot` is the freshness key. A document describes one process start; a different
-boot means it is not evidence about the device now, and the page says so instead
-of showing a stale "ok".
+boot means it is not evidence about the device now.
 
 `/proc/sys/kernel/random/boot_id` is preferred, but some OEM policies deny it to
 `untrusted_app`, so every side also implements the same fallback:
@@ -114,8 +117,7 @@ reader never compares two different derivations.
 
 `config.documentVersion` is `config.json`'s own `version` field as the producer
 read it. Comparing it with what the app last wrote answers "is this process still
-serving the snapshot from before my last save" — reported as
-`configStaleProducers`.
+serving the snapshot from before my last save".
 
 ## Report scope in v1
 
@@ -123,17 +125,17 @@ Only the processes that already hold a Binder connection report: `system_server`
 `com.android.phone`, and the manager app itself. `com.google.android.gms`,
 `com.android.wifi` and `com.android.bluetooth` are injected but never bind today,
 and adding a bind would mean starting the manager service from GMS or Bluetooth —
-a real behaviour change with wakeups and background restrictions. They show
-"unknown", which is the truth.
+a real behaviour change with wakeups and background restrictions. Their
+components are simply absent from the record.
 
 Reporting from the privileged processes is also gated on the user: it happens
 once the status page has been opened at least once. Without that, a default
 configuration would pay a Binder call on every cold start of `system_server` for
-information nobody is looking at.
+information nobody is looking at. With the page removed, that flag is never set,
+so only the manager app's own report is written.
 
 ## Failure behaviour
 
 Every write is best-effort. A failed status write logs one warning and changes
 nothing else — a hooked process must behave identically whether or not its status
-file landed. A layer that cannot report shows `unknown`, and `unknown` is never
-rendered as "working".
+file landed.

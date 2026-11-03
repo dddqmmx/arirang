@@ -416,25 +416,6 @@
     <string name="restrict_hot_switching_summary">アプリの起動時に機能が有効になっている場合にのみフックをインストールします。バックグラウンドのオーバーヘッドを防ぎますが、変更を適用するには再起動が必要です</string>
     <string name="restrict_hot_switching_title">ホットスイッチングを制限</string>
 
-    <!-- Runtime status -->
-    <string name="runtime_status_title">実行状態</string>
-    <string name="runtime_status_summary">各レイヤーが実際に何をインストールしたかを表示します</string>
-    <string name="status_state_ok">正常</string>
-    <string name="status_state_degraded">縮退</string>
-    <string name="status_state_failed">失敗</string>
-    <string name="status_state_skipped">無効</string>
-    <string name="status_state_unknown">不明</string>
-    <string name="status_layer_native">Native</string>
-    <string name="status_layer_xposed">Xposed</string>
-    <string name="status_layer_shell">起動スクリプト</string>
-    <string name="status_layer_drm">DRM</string>
-    <string name="status_core_title">コア（設定と有効化）</string>
-    <string name="status_summary">%1$d 正常 · %2$d 縮退 · %3$d 失敗 · %4$d 不明</string>
-    <string name="status_no_reports">まだどのレイヤーも報告していません。端末の起動後にアプリを一度起動してからこの画面を開いてください。</string>
-    <string name="status_unreadable">%1$d 件の状態ファイルを読み取れませんでした</string>
-    <string name="status_stale_producers">次のプロセスは保存前の設定を使い続けています: %1$s</string>
-    <string name="status_refresh">更新</string>
-    <string name="status_updated_at">%1$s に更新</string>
     <string name="sensor_add">センサーを追加</string>
     <string name="sensor_config_title">センサー情報</string>
     <string name="sensor_custom_tag">カスタム</string>

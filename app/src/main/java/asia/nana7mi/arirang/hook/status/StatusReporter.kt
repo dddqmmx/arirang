@@ -101,6 +101,8 @@ object StatusReporter {
         // Reporting is the user's choice: it costs a Binder call per cold start
         // in system processes the app does not otherwise talk to. The manager
         // app's own process always reports, because it writes its own file.
+        // Nothing in this build reads the documents back yet, so the opt-in only
+        // gates the privileged processes' Binder traffic.
         if (pkgParam.packageName != BuildConfig.APPLICATION_ID && !reportingEnabled()) return
         val document = buildDocument(producer, pkgParam, installs) ?: return
 
@@ -129,6 +131,10 @@ object StatusReporter {
      * True once the user has opened the status page. The flag lives in the
      * global prefs, which every injected process can read through libxposed's
      * remote preferences, so this needs no Binder call of its own.
+     *
+     * The page that set it has since been removed, so in practice this stays
+     * false and only the manager app's own report is written. Keeping the gate
+     * means the producers stay silent until something asks them to report.
      */
     private fun reportingEnabled(): Boolean = runCatching {
         val prefs = asia.nana7mi.arirang.hook.config.xSharedPreferences(

@@ -1,7 +1,6 @@
 package asia.nana7mi.arirang.data.status
 
 import android.content.Context
-import asia.nana7mi.arirang.BuildConfig
 import asia.nana7mi.arirang.data.datastore.SubmoduleConfigFiles
 import java.io.File
 
@@ -9,9 +8,8 @@ import java.io.File
  * Where runtime-status documents live, and how a producer name becomes a file.
  *
  * The directory sits beside config.json, so the native module can write into it
- * with the app's own uid and the app reads it without any privilege. Documents
- * that arrive over Binder are written here too, which gives the UI one source
- * that survives an app restart.
+ * with the app's own uid. Documents that arrive over Binder are written here
+ * too, so the status of a process survives until its next report.
  */
 object StatusPaths {
 
@@ -34,8 +32,8 @@ object StatusPaths {
      * operator can tell a native document from an Xposed one at a glance.
      *
      * `submodule/module/lib/status.sh` writes the same names (`shell-boot.json`,
-     * `drm-hook.json`); the two must agree or the page would show a producer
-     * twice under two names.
+     * `drm-hook.json`); the two must agree or one producer would appear twice
+     * under two names.
      */
     fun fileFor(context: Context, layer: StatusLayer, producer: String): File? {
         if (!StatusProducers.isValid(producer)) return null
