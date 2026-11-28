@@ -58,29 +58,15 @@ class SystemServerHook : BaseHookModule(matchSystem = true) {
                                     ArirangClient.autoBind(context)
                                 }
                             }
-                        }, filter, null, null)
+                        }, filter, Context.RECEIVER_NOT_EXPORTED)
                     }
                 }
             )
 
-            // Hook the APP-FACING Bluetooth name/address path.
-            //
-            // Verified on Android 16 / Pixel by decompiling framework-bluetooth +
-            // service-bluetooth: BluetoothAdapter.getName() does NOT reach AdapterService in the
-            // bluetooth process. It calls IBluetoothManager.getName() ->
-            // BluetoothServiceBinder.getName() -> BluetoothManagerService.getName() in
-            // system_server, returning cached mName (seeded from Settings.Secure.bluetooth_name).
-            //
-            // That class lives in the bluetooth APEX (service-bluetooth.jar) and is loaded by a
-            // DEDICATED classloader, NOT the system_server boot classloader LSPosed hands us, so
-            // findClass(..., lpparam.classLoader) fails ("class not found"). We instead wait for
-            // BluetoothService to publish its "bluetooth_manager" binder via
-            // ServiceManager.addService and take the APEX classloader from that binder.
-            hookBluetoothManagerWhenPublished()
-
-            // Hook SystemProperties for Java-level property spoofing
-            val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", param.classLoader)
-            hookSystemProperties(systemPropertiesClass)
+            // Android 17 migration: disable non-clipboard hooks (BluetoothManagerService / SystemProperties).
+            // hookBluetoothManagerWhenPublished()
+            // val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", param.classLoader)
+            // hookSystemProperties(systemPropertiesClass)
 
         } catch (t: Throwable) {
             HookLog.e(HookLog.Module.CORE, "systemReady hook failed", t)

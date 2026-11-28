@@ -32,16 +32,17 @@ class HookRegistry {
     private val modules = listOf(
         SystemServerHook(),
         FuckClipboard(),
-        FuckSim(),
-        FuckWifi(),
-        FuckBluetooth(),
-        FuckLocation(),
-        FuckSettingsProvider(),
-        FuckGms(),
-        FuckProcess(),
-        FuckPackageList(),
-        FuckVpnStatus(),
-        FuckAppLocale(),
+        // Android 17 migration: keep only clipboard interception active; disable other hooks for now.
+        // FuckSim(),
+        // FuckWifi(),
+        // FuckBluetooth(),
+        // FuckLocation(),
+        // FuckSettingsProvider(),
+        // FuckGms(),
+        // FuckProcess(),
+        // FuckPackageList(),
+        // FuckVpnStatus(),
+        // FuckAppLocale(),
         XposedActivation()
     )
 

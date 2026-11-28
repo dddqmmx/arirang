@@ -165,9 +165,16 @@ class ClipboardController(private val context: Context) {
         }
 
         val options = android.app.ActivityOptions.makeBasic()
-        options.setPendingIntentBackgroundActivityStartMode(
-            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            options.setPendingIntentBackgroundActivityStartMode(
+                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            )
+        }
 
         try {
             context.startActivity(intent, options.toBundle())

@@ -18,8 +18,7 @@ configure<ApplicationExtension>  {
     defaultConfig {
         applicationId = arirangApplicationId
         minSdk = 34
-        //noinspection OldTargetApi
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 7
         versionName = "0.5.0-experimental"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
