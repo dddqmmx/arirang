@@ -3,6 +3,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaDrm
@@ -38,19 +39,20 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
     override suspend fun read(context: Context): CheckResult = withContext(Dispatchers.IO) {
         val values = mutableListOf<String>()
         val notes = mutableListOf<String>()
+        val observations = mutableListOf<Observation>()
 
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
             ?.takeUnless { it.isBlank() }
-            ?.let { values.add("Android ID: ${it.maskMiddle()}") }
+            ?.let { observations += Observation.value("unique_identifier/androidId", it); values.add("Android ID: ${it.maskMiddle()}") }
 
-        readAdvertisingId(context)?.let { values.add("GAID: ${it.maskMiddle()}") }
-        readAppSetId(context)?.let { values.add("App Set ID: ${it.maskMiddle()}") }
-        readWidevineId()?.let { values.add("Widevine DRM ID: ${it.maskMiddle()}") }
+        readAdvertisingId(context)?.let { observations += Observation.value("unique_identifier/gaid", it); values.add("GAID: ${it.maskMiddle()}") }
+        readAppSetId(context)?.let { observations += Observation.value("unique_identifier/appSetId", it); values.add("App Set ID: ${it.maskMiddle()}") }
+        readWidevineId()?.let { observations += Observation.value("unique_identifier/widevineDrmId", it); values.add("Widevine DRM ID: ${it.maskMiddle()}") }
 
         runCatching { Build.getSerial() }
             .getOrNull()
             ?.takeUnless { it.isBlank() || it == Build.UNKNOWN }
-            ?.let { values.add("Serial: ${it.maskMiddle()}") }
+            ?.let { observations += Observation.value("unique_identifier/serial", it); values.add("Serial: ${it.maskMiddle()}") }
 
         Build.SERIAL
             .takeUnless { it.isBlank() || it == Build.UNKNOWN }
@@ -60,14 +62,15 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
             .takeUnless { it.isBlank() || it == Build.UNKNOWN }
             ?.let { values.add("Build fingerprint: $it") }
 
-        readPhoneUniqueIdentifiers(context, values, notes)
+        readPhoneUniqueIdentifiers(context, values, notes, observations)
         readNetworkUniqueIdentifiers(context, values)
 
         val content = (values + notes).filter { it.isNotBlank() }
         CheckResult(
             if (values.isEmpty()) CheckState.BLOCKED else CheckState.VISIBLE,
             if (values.isEmpty()) context.getString(R.string.self_check_status_not_visible) else context.getString(R.string.self_check_status_visible),
-            if (content.isEmpty()) context.getString(R.string.self_check_unique_hidden) else content.joinToString("\n")
+            if (content.isEmpty()) context.getString(R.string.self_check_unique_hidden) else content.joinToString("\n"),
+            observations = observations
         )
     }
 
@@ -104,7 +107,7 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
     }
 
     @SuppressLint("HardwareIds", "MissingPermission")
-    private fun readPhoneUniqueIdentifiers(context: Context, values: MutableList<String>, notes: MutableList<String>) {
+    private fun readPhoneUniqueIdentifiers(context: Context, values: MutableList<String>, notes: MutableList<String>, observations: MutableList<Observation>) {
         if (!hasPermission(context, Manifest.permission.READ_PHONE_STATE)) {
             notes.add(context.getString(R.string.self_check_phone_permission_hint))
             return
@@ -143,7 +146,7 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
             runCatching { telephonyManager.getImei(slot) }
                 .getOrNull()
                 ?.takeUnless { it.isBlank() }
-                ?.let { values.add("IMEI slot $slot: ${it.maskMiddle()}") }
+                ?.let { observations += Observation.value("unique_identifier/imeiBySlot/$slot", it); values.add("IMEI slot $slot: ${it.maskMiddle()}") }
 
             runCatching { telephonyManager.getMeid(slot) }
                 .getOrNull()
@@ -153,7 +156,7 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
             runCatching { telephonyManager.getTypeAllocationCode(slot) }
                 .getOrNull()
                 ?.takeUnless { it.isBlank() }
-                ?.let { values.add("Type allocation code slot $slot: ${it.maskMiddle()}") }
+                ?.let { observations += Observation.value("unique_identifier/tacBySlot/$slot", it); values.add("Type allocation code slot $slot: ${it.maskMiddle()}") }
         }
 
         runCatching { subscriptionManager.activeSubscriptionInfoList.orEmpty() }

@@ -46,8 +46,8 @@ class StatusReportSink(private val context: Context) {
         val report = RuntimeStatusDocument.decode(document) ?: return false
         if (report.producer != producer) return false
 
-        synchronized(pending) { pending[producer] = document }
-        executor.execute { drain(producer) }
+        synchronized(pending) { pending["${report.layer.wireName}:$producer"] = document }
+        executor.execute { drain("${report.layer.wireName}:$producer") }
         return true
     }
 

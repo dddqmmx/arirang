@@ -1,10 +1,13 @@
 # Arirang - global system property spoofing through a trusted resetprop.
 
 ARIRANG_RESETPROP=""
+ARIRANG_RESETPROP_ATTEMPTED=0
+ARIRANG_RESETPROP_SUCCEEDED=0
 
 arirang_resetprop_set() {
     local key="$1" value="$2"
     [ -n "$value" ] || return 0
+    ARIRANG_RESETPROP_ATTEMPTED=$((ARIRANG_RESETPROP_ATTEMPTED + 1))
     if ! arirang_property_name_is_safe "$key"; then
         arirang_log e "arirang_post_fs_data" "invalid property name rejected"
         return 1
@@ -21,6 +24,7 @@ arirang_resetprop_set() {
         arirang_log e "arirang_post_fs_data" "resetprop failed for $key"
         return 1
     fi
+    ARIRANG_RESETPROP_SUCCEEDED=$((ARIRANG_RESETPROP_SUCCEEDED + 1))
     return 0
 }
 
@@ -202,13 +206,43 @@ arirang_resetprop_telephony() {
     return "$status"
 }
 
+# Adds diagnostics around each existing boot phase; return codes and execution order stay intact.
+arirang_resetprop_report_phase() {
+    local feature="$1" component="$2" outcome=0 state
+    shift 2
+    ARIRANG_RESETPROP_ATTEMPTED=0
+    ARIRANG_RESETPROP_SUCCEEDED=0
+    "$@" || outcome=1
+    if [ "$ARIRANG_RESETPROP_ATTEMPTED" -eq 0 ]; then
+        state=skipped
+        [ "$outcome" -eq 0 ] || state=failed
+    elif [ "$ARIRANG_RESETPROP_SUCCEEDED" -eq 0 ]; then
+        state=failed
+    elif [ "$outcome" -ne 0 ] || [ "$ARIRANG_RESETPROP_SUCCEEDED" -lt "$ARIRANG_RESETPROP_ATTEMPTED" ]; then
+        state=degraded
+    else
+        state=ok
+    fi
+    arirang_status_add "$feature" "$component" "$state" \
+        "resetprop=$ARIRANG_RESETPROP_SUCCEEDED/$ARIRANG_RESETPROP_ATTEMPTED" || :
+    return "$outcome"
+}
+
 arirang_resetprop_apply() {
     local enabled device_info unique_enabled status=0
     enabled=$(get_safe_config_val "enabled" 5) || enabled=""
-    [ "$enabled" = "true" ] || return 0
+    if [ "$enabled" != "true" ]; then
+        arirang_status_add device_info property_reads skipped "disabled" || :
+        arirang_status_add unique_identifier property_reads skipped "disabled" || :
+        arirang_status_add sim property_writes skipped "disabled" || :
+        return 0
+    fi
 
     ARIRANG_RESETPROP=$(arirang_find_trusted_tool resetprop) || ARIRANG_RESETPROP=""
     if [ -z "$ARIRANG_RESETPROP" ]; then
+        arirang_status_add device_info property_reads failed "resetprop-missing" || :
+        arirang_status_add unique_identifier property_reads failed "resetprop-missing" || :
+        arirang_status_add sim property_writes failed "resetprop-missing" || :
         arirang_log e "arirang_post_fs_data" "trusted resetprop executable not found"
         return 1
     fi
@@ -216,8 +250,16 @@ arirang_resetprop_apply() {
     device_info=$(get_safe_config_val "deviceInfoEnabled" 5) || device_info=""
     unique_enabled=$(get_safe_config_val "uniqueIdentifierEnabled" 5) || unique_enabled=""
 
-    [ "$device_info" != "true" ] || arirang_resetprop_device || status=1
-    [ "$unique_enabled" != "true" ] || arirang_resetprop_identity || status=1
-    arirang_resetprop_telephony || status=1
+    if [ "$device_info" = "true" ]; then
+        arirang_resetprop_report_phase device_info property_reads arirang_resetprop_device || status=1
+    else
+        arirang_status_add device_info property_reads skipped "disabled" || :
+    fi
+    if [ "$unique_enabled" = "true" ]; then
+        arirang_resetprop_report_phase unique_identifier property_reads arirang_resetprop_identity || status=1
+    else
+        arirang_status_add unique_identifier property_reads skipped "disabled" || :
+    fi
+    arirang_resetprop_report_phase sim property_writes arirang_resetprop_telephony || status=1
     return "$status"
 }

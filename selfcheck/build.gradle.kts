@@ -6,8 +6,6 @@ plugins {
 
 val selfCheckApplicationId = "asia.nana7mi.arirang.selfcheck"
 val arirangApplicationId = rootProject.extra["arirangApplicationId"] as String
-val arirangSubmoduleConfigDir = rootProject.extra["arirangSubmoduleConfigDir"] as String
-val arirangSubmoduleConfigFile = rootProject.extra["arirangSubmoduleConfigFile"] as String
 
 fun buildConfigString(value: String): String = "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
@@ -23,8 +21,6 @@ configure<ApplicationExtension> {
         versionName = "0.3.1-experimental"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TARGET_PACKAGE_NAME", buildConfigString(arirangApplicationId))
-        buildConfigField("String", "SUBMODULE_CONFIG_DIR", buildConfigString(arirangSubmoduleConfigDir))
-        buildConfigField("String", "SUBMODULE_CONFIG_FILE", buildConfigString(arirangSubmoduleConfigFile))
     }
 
     @Suppress("UnstableApiUsage")
@@ -35,6 +31,8 @@ configure<ApplicationExtension> {
             "ja"
         )
     }
+
+    sourceSets.getByName("main").kotlin.srcDir(rootProject.file("diagnostics-contract/src/main/java"))
 
     buildFeatures {
         buildConfig = true
@@ -93,4 +91,5 @@ dependencies {
     implementation(libs.play.services.appset)
 
     testImplementation(libs.junit)
+    testImplementation(libs.json)
 }

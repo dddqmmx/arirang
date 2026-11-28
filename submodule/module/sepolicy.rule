@@ -57,28 +57,33 @@ type arirang_status_file file_type
 typeattribute arirang_status_file mlstrustedobject
 
 # Each producer owns one subdirectory and writes only its own document.
-allow system_server arirang_status_file dir  { search getattr open read write add_name }
-allow system_server arirang_status_file file { create read write open getattr }
-allow radio         arirang_status_file dir  { search getattr open read write add_name }
-allow radio         arirang_status_file file { create read write open getattr }
+# Atomic temp-file publication needs rename/unlink plus directory remove_name;
+# chmod of the published file needs setattr.
+# Early sensor publication runs before credentials/SELinux specialization.
+allow zygote arirang_status_file dir  { search getattr open read write add_name remove_name }
+allow zygote arirang_status_file file { create read write open getattr rename unlink setattr }
+allow system_server arirang_status_file dir  { search getattr open read write add_name remove_name }
+allow system_server arirang_status_file file { create read write open getattr rename unlink setattr }
+allow radio         arirang_status_file dir  { search getattr open read write add_name remove_name }
+allow radio         arirang_status_file file { create read write open getattr rename unlink setattr }
 
 # The DRM hook writes a document into its own subdirectory, which the staging
 # script owns root:mediadrm 0770 -- so DAC already allows the HAL, and these
 # rules are the SELinux half. `create` needs add_name+write on the directory,
 # not just search.
 allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
-    arirang_status_file dir  { search getattr write add_name }
+    arirang_status_file dir  { search getattr write add_name remove_name }
 allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
-    arirang_status_file file { create write open getattr }
+    arirang_status_file file { create write open getattr rename unlink setattr }
 
 # Root builds the spool, relays out of it, and writes the app's status
 # directory. Root is mlstrustedsubject, so the app-data level is not a problem
 # here; this only makes the relay explicit instead of relying on the root
 # manager's default policy.
 allow { su init ksu } arirang_status_file dir  { search read getattr open write add_name remove_name }
-allow { su init ksu } arirang_status_file file { create read write open getattr unlink }
-allow { su init ksu } app_data_file dir  { search getattr open read write add_name }
-allow { su init ksu } app_data_file file { create read write open getattr unlink setattr }
+allow { su init ksu } arirang_status_file file { create read write open getattr unlink rename setattr }
+allow { su init ksu } app_data_file dir  { search getattr open read write add_name remove_name setattr }
+allow { su init ksu } app_data_file file { create read write open getattr unlink rename setattr }
 
 # /dev is a tmpfs on most devices but a plain `device` on some OEM builds. Grant
 # traversal on both so a missing rule cannot silently disable the channel.

@@ -41,6 +41,7 @@ void *original_execve = nullptr;
 std::atomic<bool> active_process{false};
 std::mutex install_mutex;
 bool hooks_installed = false;
+PropertySpooferResult last_install_result;
 
 template <typename Function>
 Function load_original(void *const *slot) {
@@ -227,6 +228,7 @@ PropertySpooferResult install_system_property_spoofer(
 
     std::lock_guard<std::mutex> lock(install_mutex);
     if (hooks_installed) {
+        result = last_install_result;
         result.already_installed = true;
         return result;
     }
@@ -287,6 +289,7 @@ PropertySpooferResult install_system_property_spoofer(
     // Setting it regardless (as this used to) made "installed" a lie the
     // runtime-status layer would then repeat to the user.
     hooks_installed = result.installed() > 0;
+    last_install_result = result;
     if (hooks_installed) {
         log_info("installed SystemProperties JNI and Libc hooks (expanded)");
     } else {

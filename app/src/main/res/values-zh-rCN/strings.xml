@@ -78,7 +78,7 @@
 
     <string name="title_activity_init">初始化</string>
 
-    
+
     <string name="refresh_all_data">刷新所有数据</string>
     <string name="native_android_api">Native Android API</string>
     <string name="native_cache_waiting">原生(缓存): 等待中...</string>
@@ -210,7 +210,7 @@
     <string name="bluetooth_unchanged_scan_results">不修改周边设备</string>
     <string name="bluetooth_unchanged_scan_results_summary">保持系统扫描到的周边设备，不作修改</string>
 
-    
+
     <string name="init_select_language">选择语言</string>
     <string name="init_welcome_title">欢迎使用</string>
     <string name="init_welcome_subtitle">请完成初始化设置</string>
@@ -322,7 +322,7 @@
     <string name="system_setting_row_summary">%1$s · %2$s</string>
     <string name="system_setting_row_default">默认：%1$s</string>
 
-    
+
     <string name="clipboard_access_warning">剪贴板访问警告</string>
     <string name="clipboard_access_desc">这个应用正在尝试读取剪贴板</string>
     <string name="allow_once">允许一次</string>
@@ -332,7 +332,7 @@
     <string name="clipboard_access_allowed">%1$s 已允许访问剪贴板</string>
     <string name="clipboard_access_denied">%1$s 已拒绝访问剪贴板</string>
 
-    
+
     <string name="test_dialog_title">测试弹窗功能</string>
     <string name="test_dialog_desc">点击下方按钮可以在前台或者延时在后台弹出交互弹窗进行测试</string>
     <string name="test_dialog_foreground">前台测试弹窗</string>
@@ -495,6 +495,45 @@
     <string name="sensor_type_gyroscope_limited_axes_uncalibrated">有限轴未校准陀螺仪</string>
     <string name="sensor_type_heading">航向传感器</string>
     <string name="sensor_type_generic">传感器</string>
-    
+
     <string name="feature_app_list">应用列表</string>
-    </resources>
+
+    <!-- Runtime diagnostics -->
+    <string name="diagnostics_title">功能运行状态</string>
+    <string name="diagnostics_refresh">刷新 Hook 上报</string>
+    <string name="diagnostics_observer_hint">点击运行 selfcheck，以普通应用权限观测数据。完成后自动关闭，由 Arirang 比对配置。</string>
+    <string name="diagnostics_scope_hint">验证结果仅适用于 selfcheck 应用及本次采样的接口。</string>
+    <string name="diagnostics_run">运行 selfcheck</string>
+    <string name="diagnostics_checking">正在观测…</string>
+    <string name="diagnostics_observed_at">最近观测：%1$s</string>
+    <string name="diagnostics_hooks">Hook 安装状态</string>
+    <string name="diagnostics_verification">Selfcheck 配置比对</string>
+    <string name="diagnostics_hook_ok">安装成功</string>
+    <string name="diagnostics_hook_failed">安装失败</string>
+    <string name="diagnostics_hook_degraded">降级实现</string>
+    <string name="diagnostics_hook_skipped">已跳过</string>
+    <string name="diagnostics_hook_unknown">未知 / 上报不完整</string>
+    <string name="diagnostics_not_run">尚未检查，请手动运行 selfcheck</string>
+    <string name="diagnostics_match">观测数据一致</string>
+    <string name="diagnostics_mismatch">发现不一致</string>
+    <string name="diagnostics_unverified">证据不完整 / 无法验证</string>
+    <string name="diagnostics_disabled">功能未启用</string>
+    <string name="diagnostics_config_changed">配置已变更，请重新运行 selfcheck</string>
+    <string name="diagnostics_no_observation">无观测数据（权限、接口可用性或采样范围限制）</string>
+    <string name="diagnostics_expected">预期：%1$s</string>
+    <string name="diagnostics_actual">观测：%1$s</string>
+    <string name="diagnostics_matched_count">%1$d 项检查一致</string>
+    <string name="diagnostics_expand">展开详情</string>
+    <string name="diagnostics_collapse">收起详情</string>
+    <string name="diagnostics_report_missing">尚未收到该组件的上报。</string>
+    <string name="diagnostics_unreadable">状态文件无法读取</string>
+    <string name="diagnostics_old_boot">上报来自之前的启动。</string>
+    <string name="diagnostics_boot_unknown">无法确认上报的启动标识。</string>
+    <string name="diagnostics_old_config">上报进程加载的配置已过期。</string>
+    <string name="diagnostics_config_error">上报进程未能正常加载配置。</string>
+    <string name="diagnostics_selfcheck_missing">未安装 selfcheck，请安装配套的 selfcheck APK。</string>
+    <string name="diagnostics_launch_failed">Android 拒绝启动 selfcheck。</string>
+    <string name="diagnostics_cancelled">观测已取消。</string>
+    <string name="diagnostics_invalid_result">selfcheck 返回的数据无效、过期或版本不兼容。</string>
+    <string name="diagnostics_no_rules">没有适用于本次 selfcheck 观测的配置规则。</string>
+</resources>

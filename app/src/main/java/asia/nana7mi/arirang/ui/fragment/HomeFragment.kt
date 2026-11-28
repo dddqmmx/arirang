@@ -24,7 +24,8 @@ class HomeFragment : Fragment() {
                     HomeScreen(
                         activated = isXposedActivation(),
                         submoduleVersion = submoduleVersion(),
-                        onFeatureClick = ::openFeature
+                        onFeatureClick = ::openFeature,
+                        onStatusClick = { openFeature(asia.nana7mi.arirang.ui.activity.RuntimeStatusActivity::class.java) }
                     )
                 }
             }

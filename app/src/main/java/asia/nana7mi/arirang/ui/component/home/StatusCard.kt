@@ -35,7 +35,8 @@ import asia.nana7mi.arirang.ui.theme.StatusWarning
 @Composable
 fun StatusCard(
     activated: Boolean,
-    submoduleVersion: String?
+    submoduleVersion: String?,
+    onClick: () -> Unit = {}
 ) {
     val containerColor: Color
     val contentColor: Color
@@ -64,6 +65,7 @@ fun StatusCard(
     }
 
     Card(
+        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),

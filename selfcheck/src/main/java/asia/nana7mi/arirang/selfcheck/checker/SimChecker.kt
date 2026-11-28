@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 
 import android.Manifest
 import android.annotation.SuppressLint
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.pm.PackageManager
 import android.telephony.SubscriptionManager
@@ -58,7 +59,22 @@ class SimChecker : SnapshotCheck() {
             CheckResult(
                 if (values.isEmpty()) CheckState.BLOCKED else CheckState.VISIBLE,
                 context.resources.getQuantityString(R.plurals.self_check_sim_status, subscriptions.size, subscriptions.size),
-                if (values.isEmpty()) context.getString(R.string.self_check_sim_hidden) else values.joinToString("\n\n")
+                if (values.isEmpty()) context.getString(R.string.self_check_sim_hidden) else values.joinToString("\n\n"),
+                observations = listOf(Observation.value("sim/count", subscriptions.size)) +
+                    subscriptions.flatMap { sub ->
+                        val prefix = "sim/slot/${sub.simSlotIndex}/"
+                        listOf(
+                            Observation.value(prefix + "displayName", sub.displayName),
+                            Observation.value(prefix + "carrierName", sub.carrierName),
+                            Observation.value(prefix + "countryIso", sub.countryIso),
+                            Observation.value(prefix + "mcc", sub.mccString),
+                            Observation.value(prefix + "mnc", sub.mncString),
+                            Observation.value(prefix + "iccId", sub.iccId),
+                            Observation.value(prefix + "number", sub.number),
+                            Observation.value(prefix + "cardId", sub.cardId),
+                            Observation.value(prefix + "carrierId", sub.carrierId)
+                        )
+                    }
             )
         } catch (e: Exception) {
             CheckResult(CheckState.BLOCKED, context.getString(R.string.self_check_status_not_visible), e.readableMessage())

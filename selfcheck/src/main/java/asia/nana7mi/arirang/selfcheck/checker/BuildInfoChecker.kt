@@ -1,6 +1,7 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
 import android.annotation.SuppressLint
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.os.Build
 import asia.nana7mi.arirang.selfcheck.R
@@ -45,6 +46,22 @@ class BuildInfoChecker : SnapshotCheck() {
             context.getString(R.string.self_check_status_visible),
             context.getString(R.string.self_check_build_hidden),
             context
-        )
+        ).copy(observations = listOf(
+            Observation.value("device_info/brand", Build.BRAND),
+            Observation.value("device_info/manufacturer", Build.MANUFACTURER),
+            Observation.value("device_info/model", Build.MODEL),
+            Observation.value("device_info/device", Build.DEVICE),
+            Observation.value("device_info/product", Build.PRODUCT),
+            Observation.value("device_info/board", Build.BOARD),
+            Observation.value("device_info/hardware", Build.HARDWARE),
+            Observation.value("device_info/display", Build.DISPLAY),
+            Observation.value("device_info/host", Build.HOST),
+            Observation.value("device_info/id", Build.ID),
+            Observation.value("device_info/tags", Build.TAGS),
+            Observation.value("device_info/type", Build.TYPE),
+            Observation.value("device_info/user", Build.USER),
+            Observation.value("device_info/fingerprint", Build.FINGERPRINT),
+            Observation.value("device_info/time", Build.TIME)
+        ))
     }
 }

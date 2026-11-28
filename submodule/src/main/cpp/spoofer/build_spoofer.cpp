@@ -41,18 +41,16 @@ bool set_static_long_field(JNIEnv *env, jclass clazz, const char *field_name, jl
 BuildSpoofResult spoof_build_fields(JNIEnv *env, const Config &config) {
     BuildSpoofResult result;
     result.enabled = config.enabled && config.device_info_enabled;
-    if (env == nullptr || !result.enabled) return result;
+    if (!result.enabled) return result;
+    const bool serial_requested = config.unique_identifier_enabled && !config.serial.empty();
+    result.expected = serial_requested ? 16 : 15;
+    if (env == nullptr) return result;
 
     jclass build = env->FindClass("android/os/Build");
     if (build == nullptr) {
         env->ExceptionClear();
-        result.expected = 15;
         return result;
     }
-
-    const bool serial_requested =
-        config.unique_identifier_enabled && !config.serial.empty();
-    result.expected = serial_requested ? 16 : 15;
 
     const bool applied[] = {
         set_static_string_field(env, build, "BRAND", config.build_brand),

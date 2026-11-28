@@ -5,6 +5,7 @@
 #include "logging.hpp"
 #include "sensor_spoofer.hpp"
 #include "status_reporter.hpp"
+#include "install_status.hpp"
 #include "system_property_spoofer.hpp"
 #include "timezone_policy.hpp"
 #include "timezone_prop_cow.hpp"
@@ -137,6 +138,12 @@ public:
         if (config_.sensor_config_enabled) {
             sensor_result_ = install_sensor_spoofer(api_, env_, config_, true);
         }
+        // Publish the early path too: some Zygisk implementations never call postServerSpecialize.
+        StatusReport report;
+        fill_config_status(&report);
+        add_sensor_status(&report, sensor_result_);
+        report.add("core", "runtime_config", StatusState::kOk, "pre-specialize");
+        if (!publish_spool_status(report, "system_server")) log_warn("status: early sensor report failed");
         log_info("preServerSpecialize: installed early system_server hooks");
     }
 
@@ -216,46 +223,49 @@ private:
                                      const PropertySpooferResult *property,
                                      const SensorSpooferResult *sensor) const {
         StatusReport report;
-        if (config_loaded_ && loaded_ok_) {
-            report.set_config(loaded_);
-        } else {
-            report.set_config_failure(loaded_error_);
-        }
-
-        if (build.enabled) {
-            report.add("device_info", "build_fields",
-                       build.complete() ? StatusState::kOk : StatusState::kDegraded,
-                       std::to_string(build.applied) + "/" + std::to_string(build.expected));
-        } else {
-            report.add("device_info", "build_fields", StatusState::kSkipped, "disabled");
-        }
+        fill_config_status(&report);
+        const status::InstallEvidence build_evidence{true, build.enabled, build.expected, build.applied, false};
+        report.add("device_info", "build_fields", status::installation_state(build_evidence),
+                   status::installation_detail(build_evidence));
 
         if (property != nullptr) {
-            if (!property->active) {
-                report.add("device_info", "property_reads", StatusState::kSkipped, "inactive");
-            } else {
-                report.add("device_info", "property_reads",
-                           property->complete() ? StatusState::kOk : StatusState::kDegraded,
-                           "installed=" + std::to_string(property->installed()) + "/" +
-                               std::to_string(property->attempted()));
-            }
+            // execve interception logs an external getprop but cannot replace its output.
+            // It is not a successful property reader and must not conceal this coverage gap.
+            const int32_t readers = (property->jni_get ? 1 : 0) + (property->jni_get_long ? 1 : 0) +
+                (property->libc_get ? 1 : 0) + (property->libc_read_callback ? 1 : 0) +
+                (property->libc_read ? 1 : 0);
+            const auto add_property = [&](const char *feature, bool requested) {
+                const status::InstallEvidence evidence{property->active, requested, 5, readers, true};
+                report.add(feature, "property_reads", status::installation_state(evidence),
+                    status::installation_detail(evidence) + (requested ? " external-getprop-uncovered" : ""));
+            };
+            add_property("device_info", config_.enabled && config_.device_info_enabled);
+            add_property("unique_identifier", config_.enabled && config_.unique_identifier_enabled && !config_.serial.empty());
+            add_property("sim", config_.enabled && (!config_.gsm_sim_operator_numeric.empty() ||
+                !config_.gsm_operator_numeric.empty() || !config_.gsm_sim_operator_alpha.empty() ||
+                !config_.gsm_operator_alpha.empty() || !config_.gsm_sim_operator_iso_country.empty() ||
+                !config_.gsm_operator_iso_country.empty()));
         }
-
-        if (sensor != nullptr) {
-            if (!sensor->active) {
-                report.add("sensor", "sensor_list", StatusState::kSkipped, "not system_server");
-            } else if (!sensor->enabled) {
-                report.add("sensor", "sensor_list", StatusState::kSkipped, "disabled");
-            } else {
-                report.add("sensor", "sensor_list",
-                           sensor->on_transact ? StatusState::kOk : StatusState::kFailed,
-                           sensor->on_transact ? "onTransact+vtable" : "onTransact missing");
-                report.add("sensor", "sensor_precision",
-                           sensor->send_objects ? StatusState::kOk : StatusState::kFailed,
-                           sensor->send_objects ? "sendObjects" : "sendObjects missing");
-            }
-        }
+        if (sensor != nullptr) add_sensor_status(&report, *sensor);
         return report;
+    }
+
+    void fill_config_status(StatusReport *report) const {
+        if (config_loaded_ && loaded_ok_) report->set_config(loaded_);
+        else report->set_config_failure(loaded_error_);
+    }
+
+    void add_sensor_status(StatusReport *report, const SensorSpooferResult &sensor) const {
+        // In the disabled early path the installer is deliberately not called.
+        const bool requested = config_.enabled && config_.sensor_config_enabled;
+        const status::InstallEvidence list{true, requested, 2,
+            sensor.on_transact ? (sensor.bridge ? 2 : 1) : 0, false};
+        report->add("sensor", "sensor_list", status::installation_state(list),
+            status::installation_detail(list) + " helpers=" + (sensor.bridge ? "yes" : "no") +
+            " onTransact=" + (sensor.on_transact ? "yes" : "no"));
+        const status::InstallEvidence precision{true, requested, 1, sensor.send_objects ? 1 : 0, false};
+        report->add("sensor", "sensor_precision", status::installation_state(precision),
+            status::installation_detail(precision) + " sendObjects=" + (sensor.send_objects ? "yes" : "no"));
     }
 
     // Phone and system_server cannot write the app's private directory (DAC +
@@ -276,11 +286,12 @@ private:
     // Application.onCreate has not run), the write simply fails and the next
     // launch succeeds.
     void publish_app_status_for_manager() {
-        StatusReport report = build_status_report(BuildSpoofResult(), nullptr, nullptr);
+        StatusReport report;
+        fill_config_status(&report);
         if (app_timezone_.empty()) {
             report.add("system_setting", "time_zone", StatusState::kSkipped, "no override");
         } else if (manager_timezone_applied_) {
-            report.add("system_setting", "time_zone", StatusState::kOk, app_timezone_);
+            report.add("system_setting", "time_zone", StatusState::kOk, "cow-applied");
         } else {
             // `install_timezone_illusion` fails closed; saying "ok" here would
             // claim a CoW that was never installed.
@@ -322,8 +333,8 @@ private:
             return;
         }
         log_config_summary(loaded);
-        config_ = std::move(loaded.config);
         loaded_ = std::move(loaded);
+        config_ = loaded_.config;
     }
 
     static void log_config_summary(const LoadedConfig &loaded) {

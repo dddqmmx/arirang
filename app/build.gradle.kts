@@ -36,6 +36,8 @@ configure<ApplicationExtension>  {
         )
     }
 
+    sourceSets.getByName("main").kotlin.srcDir(rootProject.file("diagnostics-contract/src/main/java"))
+
     buildFeatures {
         buildConfig = true
         compose = true
@@ -95,6 +97,7 @@ dependencies {
     implementation(libs.google.gson)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)

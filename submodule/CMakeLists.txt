@@ -115,6 +115,7 @@ add_library(arirang_zygisk SHARED
     src/main/cpp/core/runtime_config.cpp
     src/main/cpp/core/process_role.cpp
     src/main/cpp/core/status_reporter.cpp
+    src/main/cpp/status/install_status.cpp
     src/main/cpp/status/status_document.cpp
     src/main/cpp/status/status_policy.cpp
     src/main/cpp/status/status_writer.cpp

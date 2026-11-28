@@ -13,9 +13,13 @@ object CheckUtils {
             val process = ProcessBuilder("/system/bin/getprop", key)
                 .redirectErrorStream(true)
                 .start()
-            val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readLine() }
-            process.waitFor(1500, TimeUnit.MILLISECONDS)
-            output?.trim()?.takeUnless { it.isBlank() }
+            try {
+                if (!process.waitFor(1500, TimeUnit.MILLISECONDS) || process.exitValue() != 0) return@runCatching null
+                val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readLine() }
+                output?.trim()?.takeUnless { it.isBlank() }
+            } finally {
+                process.destroyForcibly()
+            }
         }.getOrNull()
     }
 

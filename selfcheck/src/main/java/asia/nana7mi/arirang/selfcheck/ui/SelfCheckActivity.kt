@@ -1,5 +1,9 @@
 package asia.nana7mi.arirang.selfcheck.ui
 
+import android.content.Intent
+import asia.nana7mi.arirang.diagnostics.ObservationReport
+import asia.nana7mi.arirang.diagnostics.SelfCheckContract
+import asia.nana7mi.arirang.selfcheck.BuildConfig
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -34,7 +38,14 @@ import kotlinx.coroutines.withContext
  */
 class SelfCheckActivity : AppCompatActivity() {
 
-    private val viewModel: SelfCheckViewModel by viewModels()
+    private val viewModel: SelfCheckViewModel by viewModels {
+        object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                SelfCheckViewModel(if (returnObservations) asia.nana7mi.arirang.selfcheck.checker.CheckRegistry.observationChecks
+                    else asia.nana7mi.arirang.selfcheck.checker.CheckRegistry.checks) as T
+        }
+    }
 
     private lateinit var summaryText: TextView
     private lateinit var runButton: MaterialButton
@@ -42,6 +53,8 @@ class SelfCheckActivity : AppCompatActivity() {
 
     /** The picked sections, held between the dialog and the file the system picker returns. */
     private var pendingExport: List<Check> = emptyList()
+    private val returnObservations get() = intent.action == SelfCheckContract.ACTION
+    private var returning = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -71,6 +84,11 @@ class SelfCheckActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (returnObservations && (callingPackage != BuildConfig.TARGET_PACKAGE_NAME ||
+                intent.getStringExtra(SelfCheckContract.EXTRA_REQUEST_ID).isNullOrBlank())) {
+            finish()
+            return
+        }
         setContentView(R.layout.activity_self_check)
         setSupportActionBar(findViewById(R.id.toolbar))
 
@@ -90,11 +108,35 @@ class SelfCheckActivity : AppCompatActivity() {
         }
 
         // A recreated screen renders the run that is already going: the check started it, not this.
-        viewModel.ensureChecked(this)
+        if (returnObservations) {
+            if (savedInstanceState == null && viewModel.state.value.summary == null) requestMissingPermissionsOrRun()
+        } else {
+            viewModel.ensureChecked(this)
+        }
     }
 
     /** Everything the screen shows, out of one state: the cards, the summary line, the button. */
     private fun render(state: SelfCheckUiState) {
+        if (returnObservations && !returning && !state.running && state.summary != null) {
+            returning = true
+            lifecycleScope.launch {
+                val document = withContext(Dispatchers.IO) {
+                    runCatching {
+                        SelfCheckContract.encodeBounded(ObservationReport(
+                            intent.getStringExtra(SelfCheckContract.EXTRA_REQUEST_ID).orEmpty(),
+                            packageName, System.currentTimeMillis(),
+                            state.sections.flatMap { it.result?.observations.orEmpty() }
+                        ))
+                    }.getOrNull()
+                }
+                if (document != null) {
+                    setResult(RESULT_OK, Intent().putExtra(SelfCheckContract.EXTRA_REPORT, document))
+                } else {
+                    Toast.makeText(this@SelfCheckActivity, R.string.export_failed, Toast.LENGTH_SHORT).show()
+                }
+                finish()
+            }
+        }
         sections.render(state)
         summaryText.text = when {
             state.summary == null -> getString(R.string.self_check_summary_idle)

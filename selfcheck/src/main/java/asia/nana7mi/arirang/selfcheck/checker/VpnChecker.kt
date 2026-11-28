@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -52,11 +53,17 @@ class VpnChecker : SnapshotCheck() {
 
             val isVpnDetected = vpnNetworks.isNotEmpty() || isActiveVpn || vpnInterfaces.isNotEmpty() || alwaysOnPackage != null
 
+            val observations = listOf(
+                Observation.value("vpn_status/transport", vpnNetworks.isNotEmpty() || isActiveVpn),
+                Observation("vpn_status/interfaces", vpnInterfaces.map { it.name }),
+                Observation("vpn_status/alwaysOn", listOfNotNull(alwaysOnPackage)),
+                Observation("vpn_status/proxy", listOfNotNull(systemProxy))
+            )
             if (!isVpnDetected) {
                 CheckResult(
                     CheckState.BLOCKED,
                     context.getString(R.string.self_check_status_not_visible),
-                    context.getString(R.string.self_check_vpn_hidden)
+                    context.getString(R.string.self_check_vpn_hidden), observations
                 )
             } else {
                 val details = buildList {
@@ -84,7 +91,7 @@ class VpnChecker : SnapshotCheck() {
                 CheckResult(
                     CheckState.VISIBLE,
                     context.getString(R.string.self_check_status_visible),
-                    details.joinToString("\n").trim()
+                    details.joinToString("\n").trim(), observations
                 )
             }
         } catch (e: Exception) {

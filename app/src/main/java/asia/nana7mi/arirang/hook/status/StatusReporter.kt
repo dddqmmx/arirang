@@ -1,6 +1,7 @@
 package asia.nana7mi.arirang.hook.status
 
 import asia.nana7mi.arirang.BuildConfig
+import asia.nana7mi.arirang.data.status.BootIdentity
 import asia.nana7mi.arirang.data.status.AtomicDocumentWrite
 import asia.nana7mi.arirang.data.status.ComponentStatus
 import asia.nana7mi.arirang.data.status.StatusComponents
@@ -36,11 +37,10 @@ object StatusReporter {
         Thread(task, "ArirangStatusReport").apply { isDaemon = true }
     }
 
-    /** The last document sent per producer, so an unchanged result is not re-sent. */
-    private val lastSent = HashMap<String, String>()
-
     /** Producers whose local writer has been registered with [Targets]. */
     private val localWriters = HashSet<String>()
+    private val latestLocal = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var connectionRegistered = false
 
     /** The installs this process published last, so a late retry can be folded in. */
     @Volatile
@@ -60,12 +60,23 @@ object StatusReporter {
             ?: return
 
         lastContext = PublishContext(pkgParam, installs)
+        synchronized(localWriters) {
+            if (pkgParam.packageName != BuildConfig.APPLICATION_ID && !connectionRegistered) {
+                connectionRegistered = true
+                ArirangClient.addConnectionListener {
+                    executor.execute {
+                        val context = lastContext ?: return@execute
+                        send(producer, context.pkgParam, context.installs)
+                    }
+                }
+            }
+        }
         // A `Targets` retry that succeeds later re-runs this with its own
         // counters folded in; registering once is enough.
-        HookStatusRecorder.setLateInstallListener { moduleName ->
-            republishLate(moduleName)
+        HookStatusRecorder.setLateInstallListener { _ ->
+            republishLate()
         }
-        send(producer, pkgParam, installs)
+        executor.execute { send(producer, pkgParam, installs) }
     }
 
     /**
@@ -73,24 +84,20 @@ object StatusReporter {
      *
      * The retry happens in a framework callback, outside this process's
      * `dispatch`; its counters come from [HookStatusRecorder.drainLate]. A
-     * successful retry turns a "failed" row into "working", which is exactly the
-     * change the user needs to see, so it cannot wait for the next cold start.
+     * retry updates the counts immediately; missing or failed install attempts
+     * remain visible rather than being silently erased.
      */
-    private fun republishLate(moduleName: String) {
-        val context = lastContext ?: return
-        val late = HookStatusRecorder.drainLate()[moduleName] ?: return
-        val producer = StatusProducers.producerFor(
-            context.pkgParam.packageName,
-            context.pkgParam.processName
-        ) ?: return
-        val merged = context.installs.mapValues { (module, install) ->
-            if (module.javaClass.simpleName == moduleName) {
-                install.also { it.merge(late) }
-            } else {
-                install
+    private fun republishLate() {
+        executor.execute {
+            val context = lastContext ?: return@execute
+            val late = HookStatusRecorder.drainLate()
+            context.installs.forEach { (module, install) ->
+                late[module.javaClass.simpleName]?.let(install::merge)
             }
+            val producer = StatusProducers.producerFor(context.pkgParam.packageName, context.pkgParam.processName)
+                ?: return@execute
+            send(producer, context.pkgParam, context.installs)
         }
-        send(producer, context.pkgParam, merged)
     }
 
     private fun send(
@@ -98,18 +105,8 @@ object StatusReporter {
         pkgParam: HookPackageParam,
         installs: Map<HookModule, HookStatusRecorder.Install>
     ) {
-        // Reporting is the user's choice: it costs a Binder call per cold start
-        // in system processes the app does not otherwise talk to. The manager
-        // app's own process always reports, because it writes its own file.
-        // Nothing in this build reads the documents back yet, so the opt-in only
-        // gates the privileged processes' Binder traffic.
-        if (pkgParam.packageName != BuildConfig.APPLICATION_ID && !reportingEnabled()) return
+        // Uses only a connection the host already owns; never binds for diagnostics.
         val document = buildDocument(producer, pkgParam, installs) ?: return
-
-        synchronized(lastSent) {
-            if (lastSent[producer] == document) return
-            lastSent[producer] = document
-        }
 
         executor.execute {
             if (pkgParam.packageName == BuildConfig.APPLICATION_ID) {
@@ -126,27 +123,6 @@ object StatusReporter {
     }
 
     /**
-     * Whether a privileged process should report at all.
-     *
-     * True once the user has opened the status page. The flag lives in the
-     * global prefs, which every injected process can read through libxposed's
-     * remote preferences, so this needs no Binder call of its own.
-     *
-     * The page that set it has since been removed, so in practice this stays
-     * false and only the manager app's own report is written. Keeping the gate
-     * means the producers stay silent until something asks them to report.
-     */
-    private fun reportingEnabled(): Boolean = runCatching {
-        val prefs = asia.nana7mi.arirang.hook.config.xSharedPreferences(
-            asia.nana7mi.arirang.data.datastore.GlobalConfigPrefs.PREFS_NAME
-        )
-        prefs.getBoolean(
-            asia.nana7mi.arirang.data.datastore.GlobalConfigPrefs.KEY_STATUS_REQUESTED,
-            false
-        )
-    }.getOrDefault(false)
-
-    /**
      * Writes the manager app's own report straight into its status directory.
      *
      * The app's own process is the one place that needs no Binder and no policy
@@ -158,14 +134,24 @@ object StatusReporter {
     private fun writeLocal(producer: String, document: String) {
         // Registered once per producer: `Targets` runs each install exactly once,
         // but a re-dispatch (a hot reload) would register a second one.
+        latestLocal[producer] = document
         synchronized(localWriters) {
-            if (!localWriters.add(producer)) return
+            if (!localWriters.add(producer)) {
+                Targets.onApplicationContext { context ->
+                    executor.execute {
+                        StatusPaths.fileFor(context, StatusLayer.XPOSED, producer)?.let {
+                            AtomicDocumentWrite.write(it, latestLocal[producer] ?: document)
+                        }
+                    }
+                }
+                return
+            }
         }
         Targets.onApplicationContext { context ->
             executor.execute {
                 val file = StatusPaths.fileFor(context, StatusLayer.XPOSED, producer)
                     ?: return@execute
-                if (!AtomicDocumentWrite.write(file, document)) {
+                if (!AtomicDocumentWrite.write(file, latestLocal[producer] ?: document)) {
                     HookLog.w(HookLog.Module.CORE, "could not write the xposed status document")
                 }
             }

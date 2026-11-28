@@ -3,6 +3,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
@@ -53,7 +54,13 @@ class BluetoothChecker : SnapshotCheck() {
             CheckResult(
                 CheckState.VISIBLE,
                 context.resources.getQuantityString(R.plurals.self_check_bluetooth_status, bondedDevices.size, bondedDevices.size),
-                content.ifBlank { context.getString(R.string.self_check_bluetooth_hidden) }
+                content.ifBlank { context.getString(R.string.self_check_bluetooth_hidden) },
+                observations = listOf(
+                    Observation.value("bluetooth/deviceName", adapter.name),
+                    Observation("bluetooth/connectedDevices", bondedDevices.map {
+                        Observation.tuple(it.name.orEmpty(), it.address.lowercase(java.util.Locale.ROOT))
+                    })
+                )
             )
         } catch (e: Exception) {
             CheckResult(CheckState.BLOCKED, context.getString(R.string.self_check_status_not_visible), e.readableMessage())

@@ -1,4 +1,4 @@
-package asia.nana7mi.arirang.hook.status
+package asia.nana7mi.arirang.data.status
 
 /**
  * The per-boot identity a status document carries, computed the same way on
@@ -15,8 +15,9 @@ object BootIdentity {
 
     private const val BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
-    val current: String by lazy { compute().first }
-    val source: String by lazy { compute().second }
+    private val identity by lazy { compute() }
+    val current: String get() = identity.first
+    val source: String get() = identity.second
 
     private fun compute(): Pair<String, String> {
         val kernel = readKernelBootId()

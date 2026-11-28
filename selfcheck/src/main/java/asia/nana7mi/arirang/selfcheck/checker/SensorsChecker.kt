@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -24,7 +25,10 @@ class SensorsChecker : SnapshotCheck() {
             CheckResult(
                 if (values.isEmpty()) CheckState.BLOCKED else CheckState.VISIBLE,
                 context.resources.getQuantityString(R.plurals.self_check_sensors_status, sensors.size, sensors.size),
-                if (values.isEmpty()) context.getString(R.string.self_check_sensors_hidden) else values.joinToString("\n")
+                if (values.isEmpty()) context.getString(R.string.self_check_sensors_hidden) else values.joinToString("\n"),
+                observations = listOf(Observation("sensor/list", sensors.map {
+                    Observation.tuple(it.type.toString(), it.name, it.vendor)
+                }))
             )
         } catch (e: Exception) {
             CheckResult(CheckState.BLOCKED, context.getString(R.string.self_check_status_not_visible), e.readableMessage())

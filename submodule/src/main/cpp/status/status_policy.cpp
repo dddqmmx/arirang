@@ -29,7 +29,7 @@ struct KnownFeature {
 constexpr std::array<KnownFeature, 13> kKnownFeatures{{
     {"core", {"activation", "config_load", "runtime_config", "status_write", nullptr, nullptr, nullptr, nullptr}},
     {"device_info", {"build_fields", "property_reads", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
-    {"unique_identifier", {"drm_hook", "drm_stage", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"unique_identifier", {"drm_hook", "drm_stage", "settings_hooks", "gms_hooks", "property_reads", nullptr, nullptr, nullptr}},
     {"sim", {"telephony_hooks", "property_writes", "property_reads", nullptr, nullptr, nullptr, nullptr, nullptr}},
     {"wifi", {"service_hooks", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
     {"bluetooth", {"manager_hooks", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},

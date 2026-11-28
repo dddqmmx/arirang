@@ -92,6 +92,20 @@ arirang_status_prepare_spool() {
     return 0
 }
 
+# The client must be able to read AND atomically write its own Xposed documents.
+# mkdir under the boot scripts' umask 077 otherwise leaves a root-owned 0700 dir.
+arirang_status_prepare_app_dir() {
+    arirang_status_resolve_app_dir || return 1
+    [ ! -L "$ARIRANG_STATUS_APP_DIR" ] || return 1
+    if [ ! -d "$ARIRANG_STATUS_APP_DIR" ]; then
+        mkdir "$ARIRANG_STATUS_APP_DIR" 2>/dev/null || return 1
+    fi
+    chown "$ARIRANG_STATUS_APP_UID:$ARIRANG_STATUS_APP_UID" "$ARIRANG_STATUS_APP_DIR" || return 1
+    chmod 0755 "$ARIRANG_STATUS_APP_DIR" || return 1
+    restorecon "$ARIRANG_STATUS_APP_DIR" 2>/dev/null || :
+    return 0
+}
+
 # --- document assembly -----------------------------------------------------
 
 # Starts a document. Everything accumulated is dropped, so a producer that runs
@@ -170,13 +184,24 @@ arirang_status_read_boot_id() {
 # Emits the document body (everything but the file name) into stdout.
 arirang_status_render() {
     local layer="$1" producer="$2" source="$3" error="$4"
-    local boot_id generated count=0 feature component state detail
+    local config_version section field value comma
+    local boot_id boot_source generated uptime_seconds boot_seconds count=0 feature component state detail
 
     boot_id=$(arirang_status_read_boot_id)
     generated=$(date +%s 2>/dev/null || printf '0')
     case "$generated" in
         ''|*[!0-9]*) generated=0 ;;
     esac
+    boot_source=boot_id
+    if [ -z "$boot_id" ]; then
+        boot_source=clock
+        read -r uptime_seconds _ < /proc/uptime 2>/dev/null || uptime_seconds="0"
+        uptime_seconds=${uptime_seconds%%.*}
+        case "$uptime_seconds" in ''|*[!0-9]*) uptime_seconds=0 ;; esac
+        boot_seconds=$((generated - uptime_seconds))
+        [ "$boot_seconds" -ge 0 ] || boot_seconds=0
+        boot_id="clock-$((boot_seconds / 60))"
+    fi
     case "$error" in
         ''|*[!a-z_]*) error="none" ;;
     esac
@@ -188,11 +213,23 @@ arirang_status_render() {
 
     printf '{"schema":1,"layer":"%s","producer":"%s",' "$layer" "$producer"
     printf '"boot":{"id":"%s","source":"%s"},' "$boot_id" \
-        "$([ -n "$boot_id" ] && printf 'boot_id' || printf 'clock')"
+        "$boot_source"
     printf '"process":{"pid":%s,"uid":%s,"name":"shell","role":"%s"},' \
         "$$" "$(id -u 2>/dev/null || printf '0')" "$producer"
     printf '"generatedAt":%s000,' "$generated"
-    printf '"config":{"source":"%s","error":"%s"},"components":[' "$source" "$error"
+    config_version=$(get_safe_config_val version 20 2>/dev/null) || config_version=0
+    case "$config_version" in ''|*[!0-9]*) config_version=0 ;; esac
+    printf '"config":{"source":"%s","error":"%s","documentVersion":%s,"sections":{' "$source" "$error" "$config_version"
+    comma=""
+    for section in global deviceInfo uniqueIdentifier sim wifi bluetooth location packageList sensor systemSetting; do
+        field="${section}ConfigVersion"
+        value=$(get_safe_config_val "$field" 20 2>/dev/null) || value=0
+        case "$value" in ''|*[!0-9]*) value=0 ;; esac
+        printf '%s"%s":%s' "$comma" "$section" "$value"
+        comma=,
+    done
+    printf '}},"components":['
+
 
     if [ -f "$ARIRANG_STATUS_PENDING" ]; then
         while IFS='	' read -r feature component state detail; do
@@ -248,8 +285,7 @@ arirang_status_publish() {
     arirang_status_place "$ARIRANG_STATUS_SPOOL/$producer" "status.json" "" "$body" ||
         arirang_log w "arirang_post_fs_data" "could not write the $producer spool status"
 
-    if arirang_status_resolve_app_dir; then
-        mkdir -p "$ARIRANG_STATUS_APP_DIR" 2>/dev/null || :
+    if arirang_status_prepare_app_dir; then
         arirang_status_place "$ARIRANG_STATUS_APP_DIR" "$file" "$ARIRANG_STATUS_APP_UID" \
             "$body" ||
             arirang_log w "arirang_post_fs_data" "could not write $file into the app directory"
@@ -284,8 +320,7 @@ arirang_status_relay() {
     # Re-resolved rather than taken from the caller: the relay runs from the
     # service worker, which may see a different (post-unlock) path than
     # post-fs-data did.
-    arirang_status_resolve_app_dir || return 0
-    mkdir -p "$ARIRANG_STATUS_APP_DIR" 2>/dev/null || return 0
+    arirang_status_prepare_app_dir || return 0
 
     for producer in $ARIRANG_STATUS_RELAY_PRODUCERS; do
         spool_file="$ARIRANG_STATUS_SPOOL/$producer/status.json"

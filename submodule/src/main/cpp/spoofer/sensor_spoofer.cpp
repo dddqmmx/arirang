@@ -18,6 +18,7 @@ namespace {
 
 std::mutex s_install_mutex;
 bool s_hooks_installed = false;
+SensorSpooferResult last_install_result;
 
 } // namespace
 
@@ -54,6 +55,7 @@ SensorSpooferResult install_sensor_spoofer(
     std::lock_guard<std::mutex> install_lock(s_install_mutex);
     if (s_hooks_installed) {
         log_info("sensor_spoofer: hooks already installed");
+        result = last_install_result;
         result.already_installed = true;
         return result;
     }
@@ -76,6 +78,7 @@ SensorSpooferResult install_sensor_spoofer(
 
     result.on_transact = install_on_transact_hook(libsensor);
     s_hooks_installed = result.send_objects || result.on_transact;
+    last_install_result = result;
     return result;
 }
 

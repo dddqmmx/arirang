@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 
 import android.Manifest
 import android.annotation.SuppressLint
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -74,7 +75,8 @@ class WifiChecker : SnapshotCheck() {
                 )
             )
 
-            val scans = runCatching { wifiManager.scanResults.orEmpty() }.getOrDefault(emptyList())
+            val scanRead = runCatching { wifiManager.scanResults.orEmpty() }
+            val scans = scanRead.getOrDefault(emptyList())
             val scanSamples = scans.take(8).joinToString("\n") { result ->
                 val ssid = result.SSID.ifBlank { context.getString(R.string.self_check_unknown_name) }
                 val bssid = result.BSSID?.takeUnless { it.isBlank() }
@@ -106,7 +108,19 @@ class WifiChecker : SnapshotCheck() {
                 } else {
                     context.getString(R.string.self_check_status_not_visible)
                 },
-                if (hasWifiData) values.joinToString("\n\n") else context.getString(R.string.self_check_wifi_hidden)
+                if (hasWifiData) values.joinToString("\n\n") else context.getString(R.string.self_check_wifi_hidden),
+                observations = listOf("manager" to connectionInfo, "transport" to transportInfo).flatMap { (channel, info) ->
+                    listOf(
+                        Observation.value("wifi/$channel/currentSsid", info?.ssid?.removeSurrounding("\"")?.takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() }),
+                        Observation.value("wifi/$channel/currentBssid", info?.bssid?.takeUnless { it.equals(REDACTED_MAC, ignoreCase = true) || it.isBlank() })
+                    )
+                } + listOf(
+                    Observation.value("wifi/dhcp/ipAddress", dhcpInfo?.let { intToIp(it.ipAddress) }),
+                    Observation.value("wifi/dhcp/gateway", dhcpInfo?.let { intToIp(it.gateway) }),
+                    Observation.value("wifi/dhcp/dns1", dhcpInfo?.let { intToIp(it.dns1) }),
+                    Observation.value("wifi/dhcp/dns2", dhcpInfo?.let { intToIp(it.dns2) }),
+                    Observation("wifi/scanResults", scans.map { Observation.tuple(it.SSID, it.BSSID.orEmpty().lowercase(java.util.Locale.ROOT)) }, if (scanRead.isFailure) "unavailable" else "")
+                )
             )
         } catch (e: Exception) {
             CheckResult(CheckState.BLOCKED, context.getString(R.string.self_check_status_not_visible), e.readableMessage())

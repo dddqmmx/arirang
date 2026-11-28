@@ -54,6 +54,7 @@ object ArirangClient {
 
     fun addConnectionListener(listener: ConnectionListener) {
         connectionListeners.add(listener)
+        if (sService != null) configRefreshExecutor.execute { runCatching { listener.onServiceConnected() } }
     }
 
     fun removeConnectionListener(listener: ConnectionListener) {

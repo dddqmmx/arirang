@@ -69,7 +69,7 @@ object StatusComponents {
     val byFeature: Map<String, Set<String>> = mapOf(
         FeatureIds.CORE to setOf("activation", "config_load", "runtime_config", "status_write"),
         ConfigIds.DEVICE_INFO to setOf("build_fields", "property_reads"),
-        ConfigIds.UNIQUE_IDENTIFIER to setOf("drm_hook", "drm_stage"),
+        ConfigIds.UNIQUE_IDENTIFIER to setOf("drm_hook", "drm_stage", "settings_hooks", "gms_hooks", "property_reads"),
         ConfigIds.SIM to setOf("telephony_hooks", "property_writes", "property_reads"),
         ConfigIds.WIFI to setOf("service_hooks"),
         ConfigIds.BLUETOOTH to setOf("manager_hooks"),

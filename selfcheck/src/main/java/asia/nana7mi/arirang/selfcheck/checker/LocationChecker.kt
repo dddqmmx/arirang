@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 
 import android.Manifest
 import android.annotation.SuppressLint
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -73,6 +74,7 @@ class LocationChecker : SnapshotCheck() {
                     TimeUnit.MILLISECONDS
                 )
             }.getOrNull()
+            tokenSource.cancel()
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_fused_realtime), fusedRealtime))
 
             val fusedUpdates = awaitFusedLocationUpdates(fusedLocationClient)
@@ -87,7 +89,22 @@ class LocationChecker : SnapshotCheck() {
             CheckResult(
                 if (hasLocation) CheckState.VISIBLE else CheckState.BLOCKED,
                 if (hasLocation) context.getString(R.string.self_check_status_visible) else context.getString(R.string.self_check_status_not_visible),
-                values.joinToString("\n\n")
+                values.joinToString("\n\n"),
+                observations = listOf(
+                    "nativeCache" to nativeCache, "nativeRealtime" to nativeRealtime,
+                    "fusedCache" to fusedCache, "fusedRealtime" to fusedRealtime,
+                    "fusedUpdates" to fusedUpdates, "nativeUpdates" to nativeUpdates
+                ).flatMap { (channel, location) ->
+                    val prefix = "location/$channel/"
+                    listOf(
+                        Observation.value(prefix + "latitude", location?.latitude),
+                        Observation.value(prefix + "longitude", location?.longitude),
+                        Observation.value(prefix + "altitude", location?.altitude),
+                        Observation.value(prefix + "accuracy", location?.accuracy),
+                        Observation.value(prefix + "speed", location?.speed),
+                        Observation.value(prefix + "bearing", location?.bearing)
+                    )
+                }
             )
         } catch (e: Exception) {
             CheckResult(CheckState.BLOCKED, context.getString(R.string.self_check_status_not_visible), e.readableMessage())

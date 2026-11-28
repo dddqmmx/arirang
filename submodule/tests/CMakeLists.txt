@@ -44,6 +44,7 @@ add_library(arirang_pure STATIC
     "${ARIRANG_NATIVE_DIR}/hook/aarch64.cpp"
     "${ARIRANG_NATIVE_DIR}/status/status_document.cpp"
     "${ARIRANG_NATIVE_DIR}/status/status_policy.cpp"
+    "${ARIRANG_NATIVE_DIR}/status/install_status.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/property_policy.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/sensor_policy.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/timezone_policy.cpp"
@@ -82,9 +83,14 @@ add_executable(arirang_native_tests
     sensor_policy_test.cpp
     status_document_test.cpp
     status_policy_test.cpp
+    install_status_test.cpp
     timezone_policy_test.cpp
 )
 target_link_libraries(arirang_native_tests PRIVATE arirang_pure)
 target_compile_options(arirang_native_tests PRIVATE -Wall -Wextra -Werror)
 
 add_test(NAME arirang_native_tests COMMAND arirang_native_tests)
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME arirang_shell_status_tests
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/shell/status_test.py")

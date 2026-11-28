@@ -10,6 +10,12 @@ package asia.nana7mi.arirang.selfcheck.checker
  */
 object CheckRegistry {
 
+    val observationChecks: List<Check> = listOf(
+        UniqueIdentifiersChecker(), BuildInfoChecker(), SystemPropertiesChecker(), TimeZoneChecker(), LocaleChecker(),
+        SimChecker(), SensorsChecker(), SensorPrecisionChecker(), InstalledAppsChecker(),
+        LocationChecker(), WifiChecker(), VpnChecker(), BluetoothChecker()
+    )
+
     val checks: List<Check> = listOf(
         UniqueIdentifiersChecker(),
         BuildInfoChecker(),

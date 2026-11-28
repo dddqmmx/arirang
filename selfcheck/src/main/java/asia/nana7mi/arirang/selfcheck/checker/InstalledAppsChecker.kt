@@ -1,6 +1,7 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
 import android.content.ComponentName
+import asia.nana7mi.arirang.diagnostics.Observation
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -10,10 +11,10 @@ import asia.nana7mi.arirang.selfcheck.R
 import asia.nana7mi.arirang.selfcheck.model.CheckResult
 import asia.nana7mi.arirang.selfcheck.model.CheckState
 import asia.nana7mi.arirang.selfcheck.util.CheckUtils.readableMessage
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 class InstalledAppsChecker : SnapshotCheck() {
@@ -103,12 +104,14 @@ class InstalledAppsChecker : SnapshotCheck() {
                 val found = mutableSetOf<String>()
                 // System UIDs: 0-2000
                 for (uid in 0..2000) {
+                    coroutineContext.ensureActive()
                     pm.getPackagesForUid(uid)?.forEach { pkg ->
                         if (pkg != selfPkg) found.add(pkg)
                     }
                 }
                 // App UIDs: 10000-50000
                 for (uid in 10000..50000) {
+                    coroutineContext.ensureActive()
                     pm.getPackagesForUid(uid)?.forEach { pkg ->
                         if (pkg != selfPkg) found.add(pkg)
                     }
@@ -120,13 +123,15 @@ class InstalledAppsChecker : SnapshotCheck() {
             results["getNameForUid"] = runCatching {
                 val found = mutableSetOf<String>()
                 for (uid in 0..2000) {
+                    coroutineContext.ensureActive()
                     pm.getNameForUid(uid)?.let { name ->
-                        if (name.isNotEmpty() && name != selfPkg && name !in found) found.add(name)
+                        if (name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")) && name != selfPkg && name !in found) found.add(name)
                     }
                 }
                 for (uid in 10000..50000) {
+                    coroutineContext.ensureActive()
                     pm.getNameForUid(uid)?.let { name ->
-                        if (name.isNotEmpty() && name != selfPkg && name !in found) found.add(name)
+                        if (name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")) && name != selfPkg && name !in found) found.add(name)
                     }
                 }
                 EnumResult(found.sorted())
@@ -146,96 +151,32 @@ class InstalledAppsChecker : SnapshotCheck() {
 
             // 11. pm list packages via shell
             results["pm list packages (shell)"] = runCatching {
+                // Drain into our cache so a large output cannot block the child on a full pipe.
+                val output = java.io.File.createTempFile("package-observation", ".txt", context.cacheDir)
                 val process = ProcessBuilder("/system/bin/sh", "-c", "pm list packages 2>/dev/null")
-                    .redirectErrorStream(true)
-                    .start()
-                val reader = BufferedReader(InputStreamReader(process.inputStream))
-                val lines = reader.readLines()
-                process.waitFor(3, TimeUnit.SECONDS)
-                val pkgs = lines.mapNotNull { line ->
-                    line.removePrefix("package:").trim().takeIf { it.isNotEmpty() && it != selfPkg }
-                }.sorted()
-                EnumResult(pkgs)
+                    .redirectOutput(output).redirectErrorStream(true).start()
+                try {
+                    if (!process.waitFor(3, TimeUnit.SECONDS) || process.exitValue() != 0) return@runCatching EnumResult.failed()
+                    val bytes = output.inputStream().use { it.readNBytes(asia.nana7mi.arirang.diagnostics.SelfCheckContract.MAX_BYTES + 1) }
+                    if (bytes.size > asia.nana7mi.arirang.diagnostics.SelfCheckContract.MAX_BYTES) return@runCatching EnumResult.failed()
+                    val pkgs = bytes.toString(Charsets.UTF_8).lineSequence().filter { it.startsWith("package:") }
+                        .map { it.removePrefix("package:").trim() }.filter { it.isNotEmpty() && it != selfPkg }.sorted().toList()
+                    EnumResult(pkgs)
+                } finally {
+                    process.destroyForcibly()
+                    output.delete()
+                }
             }.getOrDefault(EnumResult.failed())
 
-            // ---- ANALYSIS ----
-            val baselinePkgs = results["getInstalledApplications"]?.pkgs.orEmpty()
-            val baselineCount = baselinePkgs.size
-
-            val allPkgs = results.values.flatMap { it.pkgs }.distinct().sorted()
-            val allCount = allPkgs.size
-
-            val maxCount = results.values.maxOfOrNull { it.pkgs.size } ?: 0
-            val bestMethods = results.filter { it.value.pkgs.size == maxCount }.keys
-
-            // Detect if getPackagesForUid finds anything extra vs baseline
-            val uidExtra = (results["getPackagesForUid"]?.pkgs.orEmpty())
-                .filter { it !in baselinePkgs }
-
-            // Detect cross-method discrepancies:
-            // If any method returns packages that the baseline doesn't have, that's a leak
-            val leakMethods = mutableListOf<String>()
-            for ((name, result) in results) {
-                val extras = result.pkgs.filter { it !in baselinePkgs }
-                if (extras.isNotEmpty() && name != "getInstalledApplications") {
-                    leakMethods.add("$name: +${extras.size} extra")
-                }
+            val content = results.entries.joinToString("\n\n") { (name, result) ->
+                "$name: ${if (result.failed) "unavailable" else result.pkgs.size.toString()}\n" +
+                    result.pkgs.take(20).joinToString("\n")
             }
-            // Also check if baseline is missing compared to any other method
-            val baselineDeficit = baselinePkgs.any { pkg ->
-                results.values.any { pkg !in it.pkgs }
-            }
-            val hasDiscrepancy = leakMethods.isNotEmpty()
-
-            // ---- BUILD CONTENT ----
-            val content = buildString {
-                appendLine("=== Methods ===")
-                for ((name, result) in results) {
-                    val status = if (result.failed) "FAILED" else "${result.pkgs.size}"
-                    appendLine("$name -> $status")
-                }
-                if (uidExtra.isNotEmpty()) {
-                    appendLine()
-                    appendLine("--- getPackagesForUid ---")
-                    appendLine("Found ${uidExtra.size} packages NOT returned by getInstalledApplications:")
-                    uidExtra.take(30).forEach { appendLine(it) }
-                    if (uidExtra.size > 30) appendLine("... and ${uidExtra.size - 30} more")
-                }
-                if (hasDiscrepancy) {
-                    appendLine()
-                    appendLine("--- Cross-Method Discrepancies ---")
-                    leakMethods.forEach { appendLine(it) }
-                }
-                appendLine()
-                appendLine("--- All Methods ---")
-                appendLine("Baseline (getInstalledApplications): $baselineCount packages")
-                appendLine("Best methods: ${bestMethods.joinToString(", ")} ($maxCount)")
-                appendLine("Union (all methods, deduped): $allCount packages")
-                if (baselinePkgs.isNotEmpty()) {
-                    appendLine()
-                    appendLine("--- Samples from Baseline ---")
-                    baselinePkgs.take(8).forEach { appendLine(it) }
-                    if (baselinePkgs.size > 8) appendLine("... and ${baselinePkgs.size - 8} more")
-                }
-            }
-
-            val state = when {
-                results.values.all { it.pkgs.isEmpty() } -> CheckState.BLOCKED
-                hasDiscrepancy || uidExtra.isNotEmpty() -> CheckState.LEAKED
-                else -> CheckState.VISIBLE
-            }
-
-            val status = buildString {
-                append(maxCount)
-                append(" packages | ")
-                append(results.size)
-                append(" methods")
-                if (hasDiscrepancy || uidExtra.isNotEmpty()) {
-                    append(" | ⚠ LEAK")
-                }
-            }
-
-            CheckResult(state, status, content)
+            CheckResult(CheckState.VISIBLE, context.getString(R.string.self_check_status_visible), content,
+                observations = results.entries.mapIndexed { index, entry ->
+                    Observation("package_list/channel/$index", entry.value.pkgs,
+                        if (entry.value.failed) "unavailable" else "")
+                })
         } catch (e: Exception) {
             CheckResult(
                 CheckState.BLOCKED,

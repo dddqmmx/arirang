@@ -73,11 +73,8 @@ fi
 
 # ----- phase 4: apply system property spoofing -----------------------------
 if [ -n "$ARIRANG_CONFIG_PATH" ]; then
-    if arirang_resetprop_apply; then
-        arirang_status_add device_info property_reads ok "resetprop"
-    else
+    if ! arirang_resetprop_apply; then
         arirang_log e "arirang_post_fs_data" "resetprop phase failed"
-        arirang_status_add device_info property_reads degraded "resetprop"
     fi
 else
     arirang_status_add device_info property_reads skipped "no-config"

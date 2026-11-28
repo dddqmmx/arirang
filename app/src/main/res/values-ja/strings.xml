@@ -76,7 +76,7 @@
 
     <string name="title_activity_init">初期化</string>
 
-    
+
     <string name="refresh_all_data">すべてのデータを更新</string>
     <string name="native_android_api">Native Android API</string>
     <string name="native_cache_waiting">ネイティブ(キャッシュ): 待機中...</string>
@@ -209,7 +209,7 @@
     <string name="bluetooth_unchanged_scan_results">周辺デバイスを変更しない</string>
     <string name="bluetooth_unchanged_scan_results_summary">実際にスキャンされた周辺デバイスをそのまま維持し、変更しません</string>
 
-    
+
     <string name="init_select_language">言語を選択</string>
     <string name="init_welcome_title">ようこそ</string>
     <string name="init_welcome_subtitle">初期設定を完了してください</string>
@@ -320,7 +320,7 @@
     <string name="system_setting_row_summary">%1$s · %2$s</string>
     <string name="system_setting_row_default">既定: %1$s</string>
 
-    
+
     <string name="clipboard_access_warning">クリップボードアクセスの警告</string>
     <string name="clipboard_access_desc">このアプリはクリップボードを読み取ろうとしています</string>
     <string name="allow_once">1回許可</string>
@@ -330,7 +330,7 @@
     <string name="clipboard_access_allowed">%1$s はクリップボードアクセスを許可しました</string>
     <string name="clipboard_access_denied">%1$s はクリップボードアクセスを拒否しました</string>
 
-    
+
     <string name="test_dialog_title">ダイアログ機能のテスト</string>
     <string name="test_dialog_desc">下のボタンをクリックして、フォアグラウンドまたはバックグラウンドでの対話ポップアップをテストします</string>
     <string name="test_dialog_foreground">フォアグラウンドテストダイアログ</string>
@@ -494,6 +494,45 @@
     <string name="sensor_type_gyroscope_limited_axes_uncalibrated">制限軸未校正ジャイロスコープ</string>
     <string name="sensor_type_heading">ヘディングセンサー</string>
     <string name="sensor_type_generic">センサー</string>
-    
+
     <string name="feature_app_list">アプリリスト</string>
-    </resources>
+
+    <!-- Runtime diagnostics -->
+    <string name="diagnostics_title">機能の動作状態</string>
+    <string name="diagnostics_refresh">Hook の報告を更新</string>
+    <string name="diagnostics_observer_hint">selfcheck を通常のアプリ権限で実行します。完了後に閉じ、Arirang が設定と比較します。</string>
+    <string name="diagnostics_scope_hint">結果は selfcheck アプリと今回観測した API に適用されます。</string>
+    <string name="diagnostics_run">selfcheck を実行</string>
+    <string name="diagnostics_checking">観測中…</string>
+    <string name="diagnostics_observed_at">最終観測：%1$s</string>
+    <string name="diagnostics_hooks">Hook のインストール</string>
+    <string name="diagnostics_verification">Selfcheck の設定確認</string>
+    <string name="diagnostics_hook_ok">インストール成功</string>
+    <string name="diagnostics_hook_failed">インストール失敗</string>
+    <string name="diagnostics_hook_degraded">一部の機能のみ動作</string>
+    <string name="diagnostics_hook_skipped">スキップ</string>
+    <string name="diagnostics_hook_unknown">不明・報告が不完全</string>
+    <string name="diagnostics_not_run">未確認 — selfcheck を手動で実行してください</string>
+    <string name="diagnostics_match">観測値が一致</string>
+    <string name="diagnostics_mismatch">不一致あり</string>
+    <string name="diagnostics_unverified">証拠が不完全・確認できません</string>
+    <string name="diagnostics_disabled">機能は無効です</string>
+    <string name="diagnostics_config_changed">設定が変更されました — 再実行してください</string>
+    <string name="diagnostics_no_observation">観測なし（権限、API、観測範囲の制限）</string>
+    <string name="diagnostics_expected">期待値：%1$s</string>
+    <string name="diagnostics_actual">観測値：%1$s</string>
+    <string name="diagnostics_matched_count">%1$d 件が一致</string>
+    <string name="diagnostics_expand">詳細を開く</string>
+    <string name="diagnostics_collapse">詳細を閉じる</string>
+    <string name="diagnostics_report_missing">このコンポーネントの報告がありません。</string>
+    <string name="diagnostics_unreadable">状態ファイルを読み取れません</string>
+    <string name="diagnostics_old_boot">以前の起動時の報告です。</string>
+    <string name="diagnostics_boot_unknown">起動識別子を確認できません。</string>
+    <string name="diagnostics_old_config">報告元は古い設定を読み込んでいます。</string>
+    <string name="diagnostics_config_error">報告元が設定を正常に読み込めませんでした。</string>
+    <string name="diagnostics_selfcheck_missing">対応する selfcheck APK をインストールしてください。</string>
+    <string name="diagnostics_launch_failed">Android が selfcheck の起動を拒否しました。</string>
+    <string name="diagnostics_cancelled">観測はキャンセルされました。</string>
+    <string name="diagnostics_invalid_result">selfcheck の結果が無効、古い、または互換性がありません。</string>
+    <string name="diagnostics_no_rules">今回の selfcheck 観測に適用する設定ルールがありません。</string>
+</resources>

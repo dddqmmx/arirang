@@ -11,9 +11,10 @@ gives a single directory to read it from. It also closes the loop on the config:
 document records which `config.json` the process loaded, so "did the native
 layer read what I just saved" finally has an answer.
 
-The manager app no longer reads these documents: the status page that rendered
-them was removed. The producers, the spool and the relay remain, so a future
-reader has the data already collected.
+The manager reads these documents in the feature diagnostics screen, opened by
+tapping the home status card. Hook installation evidence and an ordinary-app
+selfcheck observation are shown independently. See [the client design](../../docs/runtime-diagnostics.md)
+for the Activity result protocol and client-side comparison policy.
 
 ## The constraint that shapes everything
 
@@ -91,7 +92,8 @@ Rules that both implementations hold to:
 
 - **`state`** ∈ `ok | degraded | failed | skipped | unknown`, ordered
   `failed < degraded < skipped < unknown < ok`. Rolling a feature up is `min`
-  over that order. A component that was never attempted is `skipped`, never
+  over that order. The UI puts missing/unknown evidence ahead of skipped evidence,
+  so an absent companion layer cannot be hidden by a skip. A component that was never attempted is `skipped`, never
   `ok`.
 - **`(feature, component)` must be on the allowlist** (`status_policy.cpp`,
   mirrored by `StatusComponents` in the app). An unknown pair is dropped by the
@@ -128,11 +130,14 @@ and adding a bind would mean starting the manager service from GMS or Bluetooth 
 a real behaviour change with wakeups and background restrictions. Their
 components are simply absent from the record.
 
-Reporting from the privileged processes is also gated on the user: it happens
-once the status page has been opened at least once. Without that, a default
-configuration would pay a Binder call on every cold start of `system_server` for
-information nobody is looking at. With the page removed, that flag is never set,
-so only the manager app's own report is written.
+Reporting uses only the connections the host already holds. Reports are queued
+after dispatch, replayed on an existing Binder connection/reconnection, and
+persisted separately by layer and producer. No status-page preference, config
+rewrite, new bind, or work in a business hook callback is required. GMS, Wi-Fi,
+and Bluetooth processes without existing IPC remain missing evidence.
+
+Selfcheck is separate from this passive reporting: it is launched only by the
+user pressing the diagnostics screen button, using Android Activity results.
 
 ## Failure behaviour
 

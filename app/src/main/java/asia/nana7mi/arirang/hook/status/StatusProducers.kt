@@ -35,8 +35,8 @@ object StatusProducers {
         FuckWifi::class.java to Mapping(ConfigIds.WIFI, "service_hooks"),
         FuckBluetooth::class.java to Mapping(ConfigIds.BLUETOOTH, "manager_hooks"),
         FuckLocation::class.java to Mapping(ConfigIds.LOCATION, "provider_hooks"),
-        FuckSettingsProvider::class.java to Mapping(ConfigIds.SYSTEM_SETTING, "locale"),
-        FuckGms::class.java to Mapping(ConfigIds.UNIQUE_IDENTIFIER, "drm_hook"),
+        FuckSettingsProvider::class.java to Mapping(ConfigIds.UNIQUE_IDENTIFIER, "settings_hooks"),
+        FuckGms::class.java to Mapping(ConfigIds.UNIQUE_IDENTIFIER, "gms_hooks"),
         FuckProcess::class.java to Mapping(ConfigIds.PACKAGE_LIST, "visibility_hooks"),
         FuckPackageList::class.java to Mapping(ConfigIds.PACKAGE_LIST, "visibility_hooks"),
         FuckVpnStatus::class.java to Mapping(ConfigIds.VPN_STATUS, "network_hooks"),
@@ -66,6 +66,7 @@ object StatusProducers {
      * real cost.
      */
     fun producerFor(packageName: String, processName: String): String? = when {
+        packageName == asia.nana7mi.arirang.BuildConfig.APPLICATION_ID -> Producers.APP
         packageName == "android" || processName == "system_server" -> Producers.SYSTEM_SERVER
         packageName == "com.android.phone" || processName == "com.android.phone" -> Producers.PHONE
         else -> null

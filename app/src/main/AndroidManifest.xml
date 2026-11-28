@@ -98,6 +98,8 @@
             android:name=".ui.activity.SystemSettingConfigActivity"
             android:exported="false" />
 
+        <activity android:name=".ui.activity.RuntimeStatusActivity" android:exported="false" />
+
         <!-- 1. 设置 SplashActivity 为启动页 (Launcher) -->
         <activity
             android:name=".ui.activity.SplashActivity"

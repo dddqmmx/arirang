@@ -9,55 +9,27 @@ import java.util.Date
 object GlobalConfigPrefs {
     const val PREFS_NAME = "global_config_prefs"
     const val KEY_RESTRICT_HOT_SWITCHING = "restrict_hot_switching"
-    const val KEY_STATUS_REQUESTED = "status_requested"
     const val KEY_LAST_MODIFIED = "last_modified"
 
-    data class Config(
-        val restrictHotSwitching: Boolean = false,
-        /**
-         * Set when the user opens the runtime-status page.
-         *
-         * Hook processes read it to decide whether a process that does not
-         * already hold a Binder connection should be worth reporting at all;
-         * it keeps the default configuration free of extra work in GMS, Wi-Fi
-         * and Bluetooth.
-         */
-        val statusRequested: Boolean = false
-    )
+    data class Config(val restrictHotSwitching: Boolean = false)
 
     fun loadConfig(context: Context): Config {
         val prefs = prefs(context).also {
             migratePrivatePrefsIfNeeded(context, it)
         }
         return Config(
-            restrictHotSwitching = prefs.getBoolean(KEY_RESTRICT_HOT_SWITCHING, false),
-            statusRequested = prefs.getBoolean(KEY_STATUS_REQUESTED, false)
+            restrictHotSwitching = prefs.getBoolean(KEY_RESTRICT_HOT_SWITCHING, false)
         )
     }
 
     fun saveConfig(context: Context, config: Config): Boolean {
         val saved = prefs(context).edit()
             .putBoolean(KEY_RESTRICT_HOT_SWITCHING, config.restrictHotSwitching)
-            .putBoolean(KEY_STATUS_REQUESTED, config.statusRequested)
             .putLong(KEY_LAST_MODIFIED, Date().time)
             .commit()
         if (saved) {
             SubmoduleConfigFiles.write(context)
         }
-        return saved
-    }
-
-    /**
-     * Records that the user opened the status page, so hooks know to report.
-     *
-     * Pushed through [SubmoduleConfigFiles.write] like any other global change:
-     * the hook processes read this group through libxposed's remote preferences,
-     * and that sync only runs from there. Without it the flag would be invisible
-     * to them until the next unrelated save.
-     */
-    fun markStatusRequested(context: Context): Boolean {
-        val saved = prefs(context).edit().putBoolean(KEY_STATUS_REQUESTED, true).commit()
-        if (saved) SubmoduleConfigFiles.write(context)
         return saved
     }
 
