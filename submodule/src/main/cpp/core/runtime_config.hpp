@@ -26,6 +26,12 @@ public:
     // pointer stays valid for as long as the caller holds the shared_ptr, even
     // if another thread publishes a newer snapshot.
     std::shared_ptr<const Config> snapshot() const;
+
+    // Wait-free, async-signal-safe raw pointer to the current snapshot, or
+    // nullptr before the first publish(). Published snapshots are retained for
+    // the lifetime of the process so callers running between fork/vfork and
+    // execve never acquire libc++ shared_ptr spinlocks or observe dangling memory.
+    const Config *raw_snapshot() const;
 };
 
 // The process-wide store. A function-local static in an inline function is
@@ -38,6 +44,10 @@ inline void initialize_runtime_config(const Config &config) {
 
 inline std::shared_ptr<const Config> current_runtime_config() {
     return runtime_config_store().snapshot();
+}
+
+inline const Config *current_runtime_config_raw() {
+    return runtime_config_store().raw_snapshot();
 }
 
 } // namespace arirang

@@ -22,13 +22,22 @@ struct PropertySpooferResult {
     bool libc_read_callback = false;
     bool libc_read = false;
     bool execve = false;
+    bool libc_foreach = false;
+
+    // External `getprop` spoofing requires both the execve hook (for single-key
+    // lookups) and bionic's __system_property_foreach + read callback (for
+    // no-argument full property dumps).
+    bool execve_getprop_spoofed() const {
+        return execve && libc_foreach && libc_read_callback;
+    }
 
     int32_t attempted() const {
         return 6;
     }
     int32_t installed() const {
         return (jni_get ? 1 : 0) + (jni_get_long ? 1 : 0) + (libc_get ? 1 : 0) +
-               (libc_read_callback ? 1 : 0) + (libc_read ? 1 : 0) + (execve ? 1 : 0);
+               (libc_read_callback ? 1 : 0) + (libc_read ? 1 : 0) +
+               (execve_getprop_spoofed() ? 1 : 0);
     }
     // A partially installed property layer is the degraded case: real reads
     // already resolve differently depending on which entry point the caller

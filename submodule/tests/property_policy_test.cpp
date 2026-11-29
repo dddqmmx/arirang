@@ -133,6 +133,12 @@ ARIRANG_TEST(property_policy_gates_serial_on_unique_identifier_enabled) {
     config.unique_identifier_enabled = true;
     config.serial.clear();
     EXPECT_EQ(lookup(config, "ro.serialno"), std::string(""));
+
+    // Unique-identifier serial spoofing does not depend on device_info_enabled.
+    Config serial_only = device_config();
+    serial_only.device_info_enabled = false;
+    EXPECT_EQ(lookup(serial_only, "ro.serialno"), std::string("SN0001"));
+    EXPECT_EQ(lookup(serial_only, "ro.boot.serialno"), std::string("SN0001"));
 }
 
 ARIRANG_TEST(property_policy_reports_a_loaded_sim) {

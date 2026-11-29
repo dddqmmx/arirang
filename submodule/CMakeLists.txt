@@ -131,6 +131,7 @@ add_library(arirang_zygisk SHARED
     src/main/cpp/utils/path_utils.cpp
     src/main/cpp/utils/proc_maps.cpp
     src/main/cpp/spoofer/build_spoofer.cpp
+    src/main/cpp/spoofer/getprop_exec.cpp
     src/main/cpp/spoofer/property_policy.cpp
     src/main/cpp/spoofer/system_property_spoofer.cpp
     src/main/cpp/spoofer/sensor_spoofer.cpp

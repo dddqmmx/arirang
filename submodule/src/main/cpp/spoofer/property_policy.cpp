@@ -146,8 +146,12 @@ const std::string *device_identity_value(const Config &config, const char *key) 
                        sizeof(kFingerprintKeys) / sizeof(kFingerprintKeys[0]))) {
         return &config.build_fingerprint;
     }
-    if (config.unique_identifier_enabled && !config.serial.empty() &&
-        match_any_name(key, kSerialKeys, sizeof(kSerialKeys) / sizeof(kSerialKeys[0]))) {
+    return nullptr;
+}
+
+const std::string *serial_value(const Config &config, const char *key) {
+    if (!config.unique_identifier_enabled || config.serial.empty()) return nullptr;
+    if (match_any_name(key, kSerialKeys, sizeof(kSerialKeys) / sizeof(kSerialKeys[0]))) {
         return &config.serial;
     }
     return nullptr;
@@ -168,6 +172,7 @@ bool property_replacement_for(const Config &config, const char *key,
     if (key == nullptr || out == nullptr || !config.enabled) return false;
 
     const std::string *text = device_identity_value(config, key);
+    if (text == nullptr) text = serial_value(config, key);
     if (text == nullptr) text = gsm_value(config, key);
     if (text == nullptr || text->empty()) return false;
 

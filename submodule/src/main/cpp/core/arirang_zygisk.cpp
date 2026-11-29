@@ -229,15 +229,15 @@ private:
                    status::installation_detail(build_evidence));
 
         if (property != nullptr) {
-            // execve interception logs an external getprop but cannot replace its output.
-            // It is not a successful property reader and must not conceal this coverage gap.
+            const bool execve_covered = property->execve_getprop_spoofed();
             const int32_t readers = (property->jni_get ? 1 : 0) + (property->jni_get_long ? 1 : 0) +
                 (property->libc_get ? 1 : 0) + (property->libc_read_callback ? 1 : 0) +
-                (property->libc_read ? 1 : 0);
+                (property->libc_read ? 1 : 0) + (execve_covered ? 1 : 0);
             const auto add_property = [&](const char *feature, bool requested) {
-                const status::InstallEvidence evidence{property->active, requested, 5, readers, true};
+                const bool gap = requested && !execve_covered;
+                const status::InstallEvidence evidence{property->active, requested, 6, readers, gap};
                 report.add(feature, "property_reads", status::installation_state(evidence),
-                    status::installation_detail(evidence) + (requested ? " external-getprop-uncovered" : ""));
+                    status::installation_detail(evidence) + (gap ? " external-getprop-uncovered" : ""));
             };
             add_property("device_info", config_.enabled && config_.device_info_enabled);
             add_property("unique_identifier", config_.enabled && config_.unique_identifier_enabled && !config_.serial.empty());

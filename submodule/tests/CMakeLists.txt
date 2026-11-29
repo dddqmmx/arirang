@@ -45,6 +45,7 @@ add_library(arirang_pure STATIC
     "${ARIRANG_NATIVE_DIR}/status/status_document.cpp"
     "${ARIRANG_NATIVE_DIR}/status/status_policy.cpp"
     "${ARIRANG_NATIVE_DIR}/status/install_status.cpp"
+    "${ARIRANG_NATIVE_DIR}/spoofer/getprop_exec.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/property_policy.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/sensor_policy.cpp"
     "${ARIRANG_NATIVE_DIR}/spoofer/timezone_policy.cpp"
@@ -74,6 +75,7 @@ add_executable(arirang_native_tests
     companion_response_test.cpp
     companion_wire_test.cpp
     config_parser_test.cpp
+    getprop_exec_test.cpp
     hex_codec_test.cpp
     io_utils_test.cpp
     maps_parsing_test.cpp

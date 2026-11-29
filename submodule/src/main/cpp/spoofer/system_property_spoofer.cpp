@@ -1,5 +1,6 @@
 #include "system_property_spoofer.hpp"
 
+#include "getprop_exec.hpp"
 #include "hook/inline_hook.hpp"
 #include "jni_utils.hpp"
 #include "logging.hpp"
@@ -16,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <sys/system_properties.h>
+#include <unistd.h>
 
 namespace arirang {
 namespace {
@@ -34,6 +36,9 @@ void *original_system_property_read_callback = nullptr;
 
 using LibcSystemPropertyRead = int (*)(const prop_info *, char *, char *);
 void *original_system_property_read = nullptr;
+
+using LibcSystemPropertyForeach = int (*)(void (*)(const prop_info *, void *), void *);
+std::atomic<LibcSystemPropertyForeach> system_property_foreach_fn{nullptr};
 
 using LibcExecve = int (*)(const char *, char *const [], char *const []);
 void *original_execve = nullptr;
@@ -190,19 +195,118 @@ int fake_system_property_read(const prop_info *pi, char *name, char *value) {
     return res;
 }
 
+bool write_all_fd(int fd, const char *data, size_t length) {
+    size_t offset = 0;
+    while (offset < length) {
+        const ssize_t written = ::write(fd, data + offset, length - offset);
+        if (written > 0) {
+            offset += static_cast<size_t>(written);
+            continue;
+        }
+        if (written < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+}
+
+struct StackLineWriter {
+    int fd = STDOUT_FILENO;
+    char buffer[4096];
+    size_t used = 0;
+    bool ok = true;
+
+    void flush() {
+        if (!ok || used == 0) return;
+        if (!write_all_fd(fd, buffer, used)) {
+            ok = false;
+        }
+        used = 0;
+    }
+
+    void append(const char *data, size_t length) {
+        if (!ok || data == nullptr || length == 0) return;
+        if (length > sizeof(buffer) - used) {
+            flush();
+            if (!ok) return;
+        }
+        if (length > sizeof(buffer)) {
+            if (!write_all_fd(fd, data, length)) {
+                ok = false;
+            }
+            return;
+        }
+        std::memcpy(buffer + used, data, length);
+        used += length;
+    }
+
+    void append_cstr(const char *str) {
+        if (str != nullptr) append(str, std::strlen(str));
+    }
+};
+
+struct DumpPropertiesContext {
+    const Config *config = nullptr;
+    StackLineWriter *writer = nullptr;
+    LibcSystemPropertyReadCallback read_callback = nullptr;
+};
+
+void dump_property_value_cb(void *cookie, const char *name, const char *value, uint32_t) {
+    auto *ctx = static_cast<DumpPropertiesContext *>(cookie);
+    if (ctx == nullptr || ctx->config == nullptr || ctx->writer == nullptr ||
+        !ctx->writer->ok || name == nullptr) {
+        return;
+    }
+    std::array<char, PROP_VALUE_MAX> replaced{};
+    size_t replaced_len = 0;
+    const char *final_value = value != nullptr ? value : "";
+    size_t final_len = std::strlen(final_value);
+    if (format_property_replacement(*ctx->config, name, replaced.data(), replaced.size(),
+                                    PROP_VALUE_MAX - 1, &replaced_len)) {
+        final_value = replaced.data();
+        final_len = replaced_len;
+    }
+    ctx->writer->append("[", 1);
+    ctx->writer->append_cstr(name);
+    ctx->writer->append("]: [", 4);
+    ctx->writer->append(final_value, final_len);
+    ctx->writer->append("]\n", 2);
+}
+
+void dump_property_entry_cb(const prop_info *pi, void *cookie) {
+    auto *ctx = static_cast<DumpPropertiesContext *>(cookie);
+    if (ctx == nullptr || ctx->read_callback == nullptr || ctx->writer == nullptr ||
+        !ctx->writer->ok || pi == nullptr) {
+        return;
+    }
+    ctx->read_callback(pi, dump_property_value_cb, ctx);
+}
+
 int fake_execve(const char *pathname, char *const argv[], char *const envp[]) {
-    if (active_process.load(std::memory_order_relaxed) && pathname != nullptr) {
-        const size_t length = strnlen(pathname, PATH_MAX + 1U);
-        constexpr char kGetProp[] = "getprop";
-        if (length <= PATH_MAX &&
-            std::search(pathname, pathname + length, std::begin(kGetProp),
-                        std::end(kGetProp) - 1) != pathname + length) {
-            // Known limitation: this only logs the exec of an external getprop
-            // binary rather than spoofing its output. A child process invoking
-            // getprop directly bypasses the __system_property_get/JNI hooks
-            // above and can observe real property values. Logged at warn level
-            // so this gap is visible instead of blending into routine info logs.
-            log_warn("execve of external getprop binary observed; its output is not spoofed");
+    // Runs in a freshly forked/vforked child before image replacement.
+    // Everything on this path is lock-free and heap-free (async-signal-safe).
+    if (active_process.load(std::memory_order_acquire) && pathname != nullptr) {
+        const Config *config = current_runtime_config_raw();
+        if (config != nullptr) {
+            std::array<char, PROP_VALUE_MAX + 1> value_buf{};
+            const GetpropExecPlan plan = plan_getprop_exec(
+                *config, pathname, argv, value_buf.data(), value_buf.size(), PROP_VALUE_MAX - 1);
+            if (plan.action == GetpropExecAction::kSingleValue) {
+                value_buf[plan.value_length] = '\n';
+                const bool ok = write_all_fd(STDOUT_FILENO, value_buf.data(), plan.value_length + 1);
+                _exit(ok ? 0 : 1);
+            }
+            if (plan.action == GetpropExecAction::kDumpAll) {
+                const auto foreach_fn = system_property_foreach_fn.load(std::memory_order_acquire);
+                const auto read_cb = load_original<LibcSystemPropertyReadCallback>(
+                    &original_system_property_read_callback);
+                if (foreach_fn != nullptr && read_cb != nullptr) {
+                    StackLineWriter writer;
+                    DumpPropertiesContext ctx{config, &writer, read_cb};
+                    foreach_fn(dump_property_entry_cb, &ctx);
+                    writer.flush();
+                    _exit(writer.ok ? 0 : 1);
+                }
+            }
         }
     }
     const auto original = load_original<LibcExecve>(&original_execve);
@@ -279,6 +383,13 @@ PropertySpooferResult install_system_property_spoofer(
         result.libc_read = install_libc_hook(
             read_old_fn, reinterpret_cast<void *>(fake_system_property_read),
             &original_system_property_read, "__system_property_read");
+        void *foreach_fn = dlsym(libc, "__system_property_foreach");
+        if (foreach_fn != nullptr) {
+            system_property_foreach_fn.store(
+                reinterpret_cast<LibcSystemPropertyForeach>(foreach_fn),
+                std::memory_order_release);
+            result.libc_foreach = true;
+        }
         void *execve_fn = dlsym(libc, "execve");
         result.execve = install_libc_hook(execve_fn, reinterpret_cast<void *>(fake_execve),
                                           &original_execve, "execve");
@@ -288,7 +399,7 @@ PropertySpooferResult install_system_property_spoofer(
     // Nothing landed: leave the flag open so a later attempt can still install.
     // Setting it regardless (as this used to) made "installed" a lie the
     // runtime-status layer would then repeat to the user.
-    hooks_installed = result.installed() > 0;
+    hooks_installed = result.installed() > 0 || result.execve;
     last_install_result = result;
     if (hooks_installed) {
         log_info("installed SystemProperties JNI and Libc hooks (expanded)");
