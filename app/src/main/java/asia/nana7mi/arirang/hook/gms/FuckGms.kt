@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.gms
 
+import android.os.Process
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
 import asia.nana7mi.arirang.hook.api.BaseHookModule
 import asia.nana7mi.arirang.hook.xposed.HookLog
@@ -19,6 +20,13 @@ class FuckGms : BaseHookModule(targetPackages = setOf(GMS_PACKAGE)) {
     override fun isEnabled(): Boolean = currentConfig().enabled
 
     override fun onHook(param: HookPackageParam) {
+        // system_server loads GMS APKs via createPackageContext(); never install GMS hooks there.
+        if (Process.myUid() == Process.SYSTEM_UID ||
+            param.processName == "system_server" ||
+            param.processName == "system"
+        ) {
+            return
+        }
         Targets.onApplicationContext { context ->
             ArirangClient.autoBindCurrentUser(context)
         }

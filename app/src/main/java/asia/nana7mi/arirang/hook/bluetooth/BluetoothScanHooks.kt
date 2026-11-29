@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.bluetooth
 
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import java.util.Collections
@@ -18,7 +19,7 @@ internal class BluetoothScanHooks {
         )
         var anyHooked = false
         names.distinct().forEach { className ->
-            val scanControllerClass = HookBridge.findClassIfExists(className, classLoader)
+            val scanControllerClass = HookBridge.findClassQuietly(className, classLoader)
                 ?: return@forEach
 
             if (!hookedClasses.add(scanControllerClass)) {
@@ -61,11 +62,12 @@ internal class BluetoothScanHooks {
             )
             anyHooked = true
         }
+        if (!anyHooked) HookStatusRecorder.onClassMissed()
         return anyHooked
     }
 
     fun hookGattService(classLoader: ClassLoader): Boolean {
-        val gattServiceClass = HookBridge.findClassIfExists(GATT_SERVICE_CLASS, classLoader)
+        val gattServiceClass = HookBridge.findClassQuietly(GATT_SERVICE_CLASS, classLoader)
             ?: return false
 
         if (!hookedClasses.add(gattServiceClass)) return true

@@ -20,7 +20,7 @@ internal class BluetoothAdapterHooks {
      * internal pairing/audio bookkeeping untouched and lets Settings/SystemUI keep real views.
      */
     fun hookAdapterServiceBinder(classLoader: ClassLoader): Boolean {
-        val binderClass = HookBridge.findClassIfExists(
+        val binderClass = HookBridge.findClassQuietly(
             ADAPTER_SERVICE_BINDER_CLASS,
             classLoader
         ) ?: return false

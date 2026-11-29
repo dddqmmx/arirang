@@ -11,6 +11,7 @@ import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.MethodHookParam
 import asia.nana7mi.arirang.hook.api.HookPackageParam
 import java.util.concurrent.atomic.AtomicBoolean
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.caller.Callers
 
@@ -43,10 +44,11 @@ class FuckVpnStatus : BaseHookModule(matchSystem = true) {
         }
 
         // The class can also be reachable before the service is published. This is the
-        // fallback path: when the lookup succeeds it installs first, and the binder path below
-        // then finds the hooks already in place and does nothing.
+        // fallback path: when the lookup succeeds it installs first, and the binder path above
+        // then finds the hooks already in place and does nothing. Look up quietly because
+        // ConnectivityService lives in the Connectivity APEX classloader on Android 12+.
         CONNECTIVITY_SERVICE_CLASSES
-            .firstNotNullOfOrNull { HookBridge.findClassIfExists(it, param.classLoader) }
+            .firstNotNullOfOrNull { HookBridge.findClassQuietly(it, param.classLoader) }
             ?.let(::installConnectivityHooks)
     }
 
@@ -243,9 +245,11 @@ class FuckVpnStatus : BaseHookModule(matchSystem = true) {
         // getActiveNetworkInfoForUid is deliberately not hooked: it is the
         // platform asking on behalf of some other uid, so the Binder caller is
         // system_server and the answer is not this caller's to change.
-        HookBridge.hookAllMethods(service, "getActiveNetworkInfo", hook)
-        HookBridge.hookAllMethods(service, "getNetworkInfo", hook)
-        HookBridge.hookAllMethods(service, "getNetworkInfoForNetwork", hook)
+        val networkInfoHandles =
+            HookBridge.hookAllMethodsQuietly(service, "getActiveNetworkInfo", hook) +
+                HookBridge.hookAllMethodsQuietly(service, "getNetworkInfo", hook) +
+                HookBridge.hookAllMethodsQuietly(service, "getNetworkInfoForNetwork", hook)
+        if (networkInfoHandles.isEmpty()) HookStatusRecorder.onMethodMissed()
     }
 
     private fun spoofNetworkInfo(original: NetworkInfo, spoofedTransport: String): NetworkInfo? =
@@ -285,7 +289,7 @@ class FuckVpnStatus : BaseHookModule(matchSystem = true) {
         }
 
         HookBridge.hookAllMethods(service, "getLinkProperties", syncHook)
-        HookBridge.hookAllMethods(service, "getLinkPropertiesForType", syncHook)
+        HookBridge.hookAllMethodsQuietly(service, "getLinkPropertiesForType", syncHook)
         HookBridge.hookAllMethods(service, "getActiveLinkProperties", syncHook)
 
         // Internal method called by both sync getters and async callbacks:
@@ -370,8 +374,10 @@ class FuckVpnStatus : BaseHookModule(matchSystem = true) {
             }
         }
 
-        HookBridge.hookAllMethods(service, "createWithSensitiveInfoSanitizedIfNecessaryWhenParceled", hook)
-        HookBridge.hookAllMethods(service, "createWithLocationInfoSanitizedIfNecessaryWhenParceled", hook)
+        val handles =
+            HookBridge.hookAllMethodsQuietly(service, "createWithSensitiveInfoSanitizedIfNecessaryWhenParceled", hook) +
+                HookBridge.hookAllMethodsQuietly(service, "createWithLocationInfoSanitizedIfNecessaryWhenParceled", hook)
+        if (handles.isEmpty()) HookStatusRecorder.onMethodMissed()
     }
 
     private companion object {

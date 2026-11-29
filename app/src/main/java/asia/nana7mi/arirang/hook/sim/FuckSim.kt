@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import asia.nana7mi.arirang.hook.target.Targets
 
 private const val CONFIG_REFRESH_DELAY_MS = 600L
+private const val DEFERRED_DEGRADE_REASON = "SIM spoof deferred until the Application starts"
 
 /**
  * System-side feasibility proof for SIM country and phone-number spoofing.
@@ -128,7 +129,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                     // The hooks are in place but this process does not act on them
                     // yet, which is exactly what "degraded" means here: reporting
                     // ok would claim a rewrite that is still gated off.
-                    HookStatusRecorder.degrade("SIM spoof deferred until the Application starts")
+                    HookStatusRecorder.degrade(DEFERRED_DEGRADE_REASON)
                     HookLog.i(
                         HookLog.Module.SIM,
                         "phone process hook installed enabled=${config.enabled}; " +
@@ -216,6 +217,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
      */
     private fun activateSpoofing() {
         if (!spoofingActive.compareAndSet(false, true)) return
+        HookStatusRecorder.clearDegrade(javaClass.simpleName, DEFERRED_DEGRADE_REASON)
         val config = SimConfig.current()
         HookLog.i(
             HookLog.Module.SIM,

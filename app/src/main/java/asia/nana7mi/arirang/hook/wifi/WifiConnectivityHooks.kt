@@ -92,16 +92,17 @@ internal class WifiConnectivityHooks {
     }
 
     private fun hookWifiNetworkAgentSpecifier(classLoader: ClassLoader) {
-        val specifierClass = HookBridge.findClassIfExists(
+        val specifierClass = HookBridge.findClassQuietly(
             "android.net.wifi.WifiNetworkAgentSpecifier",
             classLoader
         ) ?: return
         if (!hookedClasses.add(specifierClass)) return
 
         // Specifier is built with real SSID/BSSID and embedded in NetworkCapabilities.
-        // Rewrite getters so apps that inspect the specifier do not see the real AP.
+        // Rewrite getters when present on OEM/older builds (AOSP 14-17 uses mWifiConfiguration
+        // plus toString/writeToParcel below).
         listOf("getSsid", "getBssid").forEach { methodName ->
-            HookBridge.hookAllMethods(specifierClass, methodName, afterHookedMethod {
+            HookBridge.hookAllMethodsQuietly(specifierClass, methodName, afterHookedMethod {
                 if (hasThrowable()) return@afterHookedMethod
                 val config = WifiConfig.identity.currentOrNull()
                     ?.takeIf { Callers.isSpoofableCaller() } ?: return@afterHookedMethod

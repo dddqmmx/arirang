@@ -11,8 +11,11 @@ internal class WifiServiceHooks {
     private val hookedScanRequestProxyClasses = Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>())
 
     fun hookWifiService(classLoader: ClassLoader) {
+        // On Android 11+ WifiServiceImpl lives in the Wi-Fi APEX jar loaded later by
+        // SystemServiceManager.startServiceFromJar, so look up quietly here and let
+        // WifiSystemServiceHooks install once the APEX service starts.
         val serviceClasses = WIFI_SERVICE_CLASS_NAMES.mapNotNull { className ->
-            HookBridge.findClassIfExists(className, classLoader).also { foundClass ->
+            HookBridge.findClassQuietly(className, classLoader).also { foundClass ->
                 HookLog.d(
                     HookLog.Module.WIFI,
                     "lookup $className in $classLoader -> ${foundClass?.name ?: "null"}"

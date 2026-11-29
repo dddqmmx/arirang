@@ -27,6 +27,7 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.caller.Callers
 
@@ -74,6 +75,9 @@ class FuckLocation : BaseHookModule(
 
     private val hookedClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
     private val serviceBindWired = AtomicBoolean(false)
+    private val gmsReceiverBindingHooked = AtomicBoolean(false)
+    private val frameworkTransportHooked = AtomicBoolean(false)
+    private val googleLocationResultHooked = AtomicBoolean(false)
 
     private val serviceConnectionListener = ArirangClient.ConnectionListener {
         // Prime both ArirangClient's snapshot cache and LocationConfig's store once ArirangService
@@ -180,18 +184,22 @@ class FuckLocation : BaseHookModule(
      * thread-local，让既有的 LocationResult/Location 改写链路自动使用对应 App 的档案。
      */
     private fun hookGmsReceiverBinding(classLoader: ClassLoader) {
+        if (gmsReceiverBindingHooked.get()) return
         // 稳定的 SDK 类名（不随 GMS 混淆/版本变化），注册时携带投递 binder 与请求方身份。
+        var matched = 0
         listOf(
             "com.google.android.gms.location.internal.LocationReceiver",
             "com.google.android.gms.location.internal.LocationRequestUpdateData"
         ).forEach { className ->
-            val clazz = HookBridge.findClassIfExists(className, classLoader) ?: return@forEach
+            val clazz = HookBridge.findClassQuietly(className, classLoader) ?: return@forEach
+            matched++
             if (!hookedClasses.add(clazz)) return@forEach
             HookBridge.hookAllConstructors(clazz, afterHookedMethod {
                 captureReceiverBinding(thisObject)
             })
             HookLog.i(HookLog.Module.LOCATION, "hooked GMS receiver binding via ${clazz.simpleName}")
         }
+        if (matched > 0) gmsReceiverBindingHooked.set(true)
     }
 
     private fun captureReceiverBinding(holder: Any?) {
@@ -1007,19 +1015,27 @@ class FuckLocation : BaseHookModule(
             })
         }
 
-        listOf(
-            "android.location.LocationManager\$GetCurrentLocationTransport" to "onLocation",
-            "android.location.LocationManager\$LocationListenerTransport" to "onLocationChanged",
-            "android.location.LocationManager\$BatchedLocationCallbackWrapper" to "onLocationChanged"
-        ).forEach { (className, methodName) ->
-            val transportClass = HookBridge.findClassIfExists(className, classLoader) ?: return@forEach
-            if (!hookedClasses.add(transportClass)) return@forEach
-            HookBridge.hookAllMethods(transportClass, methodName, beforeHookedMethod {
-                val profile = profiles.globalProfileIgnoringPerPackage() ?: return@beforeHookedMethod
-                args.forEachIndexed { index, arg ->
-                    args[index] = rewriteLocationContainer(arg, profile)
-                }
-            })
+        if (!frameworkTransportHooked.get()) {
+            var transportHooks = 0
+            listOf(
+                "android.location.LocationManager\$GetCurrentLocationTransport" to "onLocation",
+                "android.location.LocationManager\$LocationListenerTransport" to "onLocationChanged",
+                "android.location.LocationManager\$BatchedLocationCallbackWrapper" to "onLocationChanged"
+            ).forEach { (className, methodName) ->
+                val transportClass = HookBridge.findClassQuietly(className, classLoader) ?: return@forEach
+                if (!hookedClasses.add(transportClass)) return@forEach
+                transportHooks += HookBridge.hookAllMethodsQuietly(transportClass, methodName, beforeHookedMethod {
+                    val profile = profiles.globalProfileIgnoringPerPackage() ?: return@beforeHookedMethod
+                    args.forEachIndexed { index, arg ->
+                        args[index] = rewriteLocationContainer(arg, profile)
+                    }
+                }).size
+            }
+            if (transportHooks > 0) {
+                frameworkTransportHooked.set(true)
+            } else {
+                HookStatusRecorder.onClassMissed()
+            }
         }
     }
 
@@ -1031,10 +1047,12 @@ class FuckLocation : BaseHookModule(
     }
 
     private fun hookGoogleLocationResult(classLoader: ClassLoader) {
-        val resultClass = HookBridge.findClassIfExists(
+        if (googleLocationResultHooked.get()) return
+        val resultClass = HookBridge.findClassQuietly(
             "com.google.android.gms.location.LocationResult",
             classLoader
         ) ?: return
+        googleLocationResultHooked.set(true)
         hookLocationResultClass(resultClass)
 
         // Hook static Intent extractors structurally (extractResult is obfuscated in modern GMS).
@@ -1055,23 +1073,23 @@ class FuckLocation : BaseHookModule(
     }
 
     private fun hookGoogleLocationCallbacks(classLoader: ClassLoader) {
-        val callbackClass = HookBridge.findClassIfExists(
+        val callbackClass = HookBridge.findClassQuietly(
             "com.google.android.gms.location.LocationCallback",
             classLoader
         )
         if (callbackClass != null && hookedClasses.add(callbackClass)) {
-            HookBridge.hookAllMethods(callbackClass, "onLocationResult", beforeHookedMethod {
+            HookBridge.hookAllMethodsQuietly(callbackClass, "onLocationResult", beforeHookedMethod {
                 val profile = profiles.forReceiver(thisObject) ?: profiles.forCurrentCaller() ?: return@beforeHookedMethod
                 args[0] = rewriteLocationContainer(args[0], profile)
             })
         }
 
-        val listenerClass = HookBridge.findClassIfExists(
+        val listenerClass = HookBridge.findClassQuietly(
             "com.google.android.gms.location.LocationListener",
             classLoader
         )
         if (listenerClass != null && hookedClasses.add(listenerClass)) {
-            HookBridge.hookAllMethods(listenerClass, "onLocationChanged", beforeHookedMethod {
+            HookBridge.hookAllMethodsQuietly(listenerClass, "onLocationChanged", beforeHookedMethod {
                 val profile = profiles.forReceiver(thisObject) ?: profiles.forCurrentCaller() ?: return@beforeHookedMethod
                 if (args[0] is Location) {
                     args[0] = (args[0] as Location).spoofed(profile)
@@ -1079,31 +1097,31 @@ class FuckLocation : BaseHookModule(
             })
         }
 
-        val availabilityClass = HookBridge.findClassIfExists(
+        val availabilityClass = HookBridge.findClassQuietly(
             "com.google.android.gms.location.LocationAvailability",
             classLoader
         )
         if (availabilityClass != null && hookedClasses.add(availabilityClass)) {
-            HookBridge.hookAllMethods(availabilityClass, "isLocationAvailable", beforeHookedMethod {
+            HookBridge.hookAllMethodsQuietly(availabilityClass, "isLocationAvailable", beforeHookedMethod {
                 if (profiles.forCurrentCaller() != null) result = true
             })
         }
     }
 
     private fun hookGoogleFusedClient(classLoader: ClassLoader) {
-        val clientClass = HookBridge.findClassIfExists(
+        val clientClass = HookBridge.findClassQuietly(
             "com.google.android.gms.location.FusedLocationProviderClient",
             classLoader
         ) ?: return
         if (!hookedClasses.add(clientClass)) return
 
         listOf("getLastLocation", "getCurrentLocation").forEach { methodName ->
-            HookBridge.hookAllMethods(clientClass, methodName, afterHookedMethod {
+            HookBridge.hookAllMethodsQuietly(clientClass, methodName, afterHookedMethod {
                 hookConcreteGoogleTask(result)
             })
         }
 
-        HookBridge.hookAllMethods(clientClass, "requestLocationUpdates", afterHookedMethod {
+        HookBridge.hookAllMethodsQuietly(clientClass, "requestLocationUpdates", afterHookedMethod {
             val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
             args.forEach { arg ->
                 if (isLocationDeliveryTarget(arg)) {
@@ -1175,7 +1193,7 @@ class FuckLocation : BaseHookModule(
             val clazz = findClassQuietly(className, classLoader) ?: return@forEach
             if (!hookedClasses.add(clazz)) return@forEach
             
-            HookBridge.hookAllMethods(clazz, "getLastLocation", afterHookedMethod {
+            HookBridge.hookAllMethodsQuietly(clazz, "getLastLocation", afterHookedMethod {
                 if (hasThrowable()) return@afterHookedMethod
                 val profile = profiles.forArgs(args) ?: profiles.forCurrentCaller() ?: return@afterHookedMethod
                 result = rewriteLocationContainer(result, profile)
@@ -1184,7 +1202,7 @@ class FuckLocation : BaseHookModule(
                 }
             })
 
-            HookBridge.hookAllMethods(clazz, "requestLocationUpdates", hookedMethod(
+            HookBridge.hookAllMethodsQuietly(clazz, "requestLocationUpdates", hookedMethod(
                 before = {
                     val profile = profiles.forArgs(args) ?: profiles.forCurrentCaller() ?: return@hookedMethod
                     args.forEachIndexed { index, arg ->
@@ -1263,17 +1281,17 @@ class FuckLocation : BaseHookModule(
     }
 
     private fun hookGoogleTasks(classLoader: ClassLoader) {
-        val taskClass = HookBridge.findClassIfExists("com.google.android.gms.tasks.Task", classLoader)
+        val taskClass = HookBridge.findClassQuietly("com.google.android.gms.tasks.Task", classLoader)
             ?: return
         if (!hookedClasses.add(taskClass)) return
 
-        HookBridge.hookAllMethods(taskClass, "getResult", afterHookedMethod {
+        HookBridge.hookAllMethodsQuietly(taskClass, "getResult", afterHookedMethod {
             val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
             result = rewriteLocationContainer(result, profile)
         })
 
         listOf("addOnSuccessListener", "addOnCompleteListener").forEach { methodName ->
-            HookBridge.hookAllMethods(taskClass, methodName, hookedMethod(
+            HookBridge.hookAllMethodsQuietly(taskClass, methodName, hookedMethod(
                 before = {
                     if (profiles.forCurrentCaller() == null) return@hookedMethod
                     args.forEach { arg ->

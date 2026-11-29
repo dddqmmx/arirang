@@ -52,18 +52,16 @@ class FuckClipboard : BaseHookModule(matchSystem = true) {
 
     override fun onHook(param: HookPackageParam) {
         runCatching {
-            val clipboardImpl = HookBridge.findClassIfExists(
-                "com.android.server.clipboard.ClipboardService\$ClipboardImpl",
+            val clipboardTarget = HookBridge.findFirstClassIfExists(
+                listOf(
+                    "com.android.server.clipboard.ClipboardService\$ClipboardImpl",
+                    "com.android.server.clipboard.ClipboardService"
+                ),
                 param.classLoader
             )
-            val clipboardService = if (clipboardImpl == null) {
-                HookBridge.findClassIfExists("com.android.server.clipboard.ClipboardService", param.classLoader)
-            } else {
-                null
-            }
             // 优先直接 Hook ClipboardImpl；同时监听 ServiceManager 发布 "clipboard"
             // 服务时的真实 Binder 类，兼容 Android 17 可能的内部类改名或延迟加载。
-            (clipboardImpl ?: clipboardService)?.let(::hookClipboard)
+            clipboardTarget?.let(::hookClipboard)
             Targets.onServiceClassPublished(CLIPBOARD_SERVICE_NAME) { binder ->
                 hookClipboard(binder.javaClass)
             }
