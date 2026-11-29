@@ -71,6 +71,11 @@ private fun applySubscriptionBuilderProfile(builder: Any, profile: SimProfile) {
     builder.callOneArgIfCompatible("setProfileClass", profile.profileClass)
     builder.callOneArgIfCompatible("setType", profile.subType)
     builder.callOneArgIfCompatible("setGroupOwner", profile.groupOwner)
+    if (profile.groupOwner.isBlank()) {
+        builder.callOneArgIfCompatible("setGroupUuid", null)
+    }
+    builder.callOneArgIfCompatible("setEhplmns", emptyArray<String>())
+    builder.callOneArgIfCompatible("setHplmns", emptyArray<String>())
     builder.callOneArgIfCompatible("setUiccApplicationsEnabled", profile.areUiccApplicationsEnabled)
     builder.callOneArgIfCompatible("setPortIndex", profile.portIndex)
     builder.callOneArgIfCompatible("setUsageSetting", profile.usageSetting)

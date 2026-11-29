@@ -1,9 +1,11 @@
 package asia.nana7mi.arirang.hook.sim
 
+import android.content.Context
 import android.os.Binder
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import asia.nana7mi.arirang.hook.gms.UniqueIdentifierConfig
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
 import asia.nana7mi.arirang.hook.caller.Callers
 import asia.nana7mi.arirang.hook.api.BaseHookModule
@@ -53,17 +55,22 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private val spoofingActive = AtomicBoolean(true)
 
     private val hookConfig: SimHookConfig
-        get() = SimConfig.current()
+        get() = SimConfig.current().also(::syncTelephonyPropertiesIfChanged)
 
     /** The config a rewriting site may act on right now, or null while the gate is closed. */
     private val activeConfig: SimHookConfig?
-        get() = if (spoofingActive.get()) SimConfig.enabled.currentOrNull() else null
+        get() = if (spoofingActive.get()) {
+            SimConfig.current().also(::syncTelephonyPropertiesIfChanged).takeIf { it.enabled }
+        } else {
+            null
+        }
 
     /**
      * The precondition the `around` sites pass to their guard: the gate must be open when the
      * hooked method is entered. One lambda rather than a flag test written out at six sites.
      */
-    private val activationGate: (MethodHookParam, SimHookConfig) -> Boolean = { _, _ ->
+    private val activationGate: (MethodHookParam, SimHookConfig) -> Boolean = { _, config ->
+        syncTelephonyPropertiesIfChanged(config)
         spoofingActive.get()
     }
 
@@ -73,30 +80,47 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         profileForSlot = ::profileForSlot
     )
 
+    private val systemServerHooked = AtomicBoolean(false)
+    private val phoneProcessHooked = AtomicBoolean(false)
+    private val phoneConfigBindHookInstalled = AtomicBoolean(false)
+    private val phoneAppReadyDelivered = AtomicBoolean(false)
+
     @Volatile
-    private var phoneConfigBindHookInstalled = false
+    private var lastSyncedPropertyState: Triple<Boolean, Boolean, String>? = null
 
     private val serviceConnectionListener = ArirangClient.ConnectionListener {
         // Inline read: the phone process writes telephony properties from this config and must
-        // see a change as soon as it is made.
-        SimConfig.current(force = true)
-        Handler(Looper.getMainLooper()).postDelayed({
-            SimConfig.current()
-            propertyHooks.writeProofTelephonyProperties()
-        }, CONFIG_REFRESH_DELAY_MS)
+        // see a change as soon as it is made. Also refresh UniqueIdentifierConfig so IMEI/TAC
+        // overrides are live immediately on the first telephony query.
+        UniqueIdentifierConfig.current(force = true)
+        val config = SimConfig.current(force = true)
+        if (Process.myUid() == Process.PHONE_UID) {
+            lastSyncedPropertyState = null
+            syncTelephonyPropertiesIfChanged(config)
+            Looper.getMainLooper()?.let { main ->
+                Handler(main).postDelayed({
+                    UniqueIdentifierConfig.current(force = true)
+                    val refreshed = SimConfig.current(force = true)
+                    lastSyncedPropertyState = null
+                    syncTelephonyPropertiesIfChanged(refreshed)
+                }, CONFIG_REFRESH_DELAY_MS)
+            }
+        }
     }
 
-    override fun isEnabled(): Boolean = hookConfig.enabled
+    override fun isEnabled(): Boolean = SimConfig.current().enabled
 
     override fun onHook(param: HookPackageParam) {
         runCatching {
-            val config = hookConfig
+            val config = SimConfig.current()
             when (param.packageName) {
                 "android" -> {
+                    if (!systemServerHooked.compareAndSet(false, true)) return
                     hookSystemServerSurfaces(param.classLoader)
                     HookLog.i(HookLog.Module.SIM, "system_server hook installed enabled=${config.enabled}")
                 }
                 "com.android.phone" -> {
+                    if (!phoneProcessHooked.compareAndSet(false, true)) return
                     // Closed before a single hook goes in: from here until this process's
                     // Application has started, every rewriting site reads [activeConfig] as null.
                     spoofingActive.set(false)
@@ -119,17 +143,19 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
 
     private fun hookSystemServerSurfaces(classLoader: ClassLoader) {
         hookTelephonyManagerUniqueIdentifierReaders(classLoader)
-        hookServiceStateSurfaces(classLoader)
-        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true)
+        hookServiceStateSurfaces(classLoader, isPhoneProcess = false)
+        // SubscriptionManagerService lives in com.android.phone on modern Android; do not
+        // degrade system_server status if absent here, and do not write radio_prop gsm.*
+        // properties from system_server (only com.android.phone has SELinux permission).
+        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true, optional = true)
         propertyHooks.hookSystemPropertyReaders(classLoader)
         propertyHooks.hookGeneratedTelephonyProperties(classLoader)
-        propertyHooks.writeProofTelephonyProperties()
     }
 
     private fun hookPhoneProcessSurfaces(classLoader: ClassLoader) {
-        hookPhoneConfigServiceBind()
-        hookServiceStateSurfaces(classLoader)
-        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true)
+        hookPhoneConfigServiceBind(classLoader)
+        hookServiceStateSurfaces(classLoader, isPhoneProcess = true)
+        hookSubscriptionServiceSurfaces(classLoader, externalClientsOnly = true, optional = false)
         hookPhoneInterfaceManager(classLoader)
         hookPhoneSubInfoController(classLoader)
         hookTelephonyManagerUniqueIdentifierReaders(classLoader)
@@ -137,30 +163,48 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         propertyHooks.hookSystemPropertyWriters(classLoader)
         propertyHooks.hookSystemPropertyReaders(classLoader)
         propertyHooks.hookGeneratedTelephonyProperties(classLoader)
-        propertyHooks.writeProofTelephonyProperties()
     }
 
-    private fun hookPhoneConfigServiceBind() {
-        if (phoneConfigBindHookInstalled) return
-        phoneConfigBindHookInstalled = true
+    private fun hookPhoneConfigServiceBind(classLoader: ClassLoader) {
+        if (!phoneConfigBindHookInstalled.compareAndSet(false, true)) return
 
         ArirangClient.addConnectionListener(serviceConnectionListener)
-        Targets.onApplicationContext { context ->
-            ArirangClient.autoBindCurrentUser(context)
-            // One message later, not here. This callback runs inside `PhoneApp.onCreate` — as soon
-            // as `super.onCreate()` returns, while the app's own `onCreate` body (the part that
-            // registers for RCS) is still ahead of it — so activating now would reproduce exactly
-            // the crash the deferral exists to avoid. Posting to the main looper puts the
-            // activation after the message that is running this process's startup.
-            val main = Looper.getMainLooper()
-            if (main == null) {
-                HookLog.w(
-                    HookLog.Module.SIM,
-                    "no main looper; SIM spoofing stays off in this process"
-                )
-            } else {
-                Handler(main).post { activateSpoofing() }
+
+        // Android 17's com.android.phone.PhoneApp overrides Application.onCreate() WITHOUT
+        // calling super.onCreate(), so a hook on Application.onCreate() alone never fires on
+        // cold start of com.android.phone. Hook PhoneApp.onCreate() directly (after PhoneGlobals
+        // and RcsProvisioningMonitor finish initializing) and keep Targets.onApplicationContext
+        // as fallback for late-attach / non-AOSP phone apps.
+        val phoneAppClass = findClassQuietly("com.android.phone.PhoneApp", classLoader)
+        phoneAppClass?.declaredMethods
+            ?.filter { it.name == "onCreate" && it.parameterTypes.isEmpty() }
+            ?.forEach { method ->
+                HookBridge.hookMethod(method, afterHookedMethod {
+                    val context = (thisObject as? Context)?.applicationContext
+                        ?: (thisObject as? Context)
+                        ?: return@afterHookedMethod
+                    onPhoneApplicationReady(context)
+                })
             }
+
+        Targets.onApplicationContext { context ->
+            onPhoneApplicationReady(context)
+        }
+    }
+
+    private fun onPhoneApplicationReady(context: Context) {
+        if (!phoneAppReadyDelivered.compareAndSet(false, true)) return
+        ArirangClient.autoBindCurrentUser(context)
+        // One message later, not synchronously inside onCreate: posting to the main looper puts
+        // activation cleanly after PhoneApp.onCreate() finishes returning.
+        val main = Looper.getMainLooper()
+        if (main == null) {
+            HookLog.w(
+                HookLog.Module.SIM,
+                "no main looper; SIM spoofing stays off in this process"
+            )
+        } else {
+            Handler(main).post { activateSpoofing() }
         }
     }
 
@@ -172,17 +216,32 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
      */
     private fun activateSpoofing() {
         if (!spoofingActive.compareAndSet(false, true)) return
+        val config = SimConfig.current()
         HookLog.i(
             HookLog.Module.SIM,
-            "phone process spoofing activated enabled=${hookConfig.enabled}"
+            "phone process spoofing activated enabled=${config.enabled}"
         )
-        runCatching { propertyHooks.writeProofTelephonyProperties() }
-            .onFailure {
-                HookLog.w(HookLog.Module.SIM, "proof telephony properties failed: ${it.message}")
-            }
+        runCatching {
+            lastSyncedPropertyState = null
+            syncTelephonyPropertiesIfChanged(config)
+        }.onFailure {
+            HookLog.w(HookLog.Module.SIM, "proof telephony properties failed: ${it.message}")
+        }
     }
 
-    private fun hookServiceStateSurfaces(classLoader: ClassLoader) {
+    private fun syncTelephonyPropertiesIfChanged(config: SimHookConfig) {
+        if (!spoofingActive.get() || Process.myUid() != Process.PHONE_UID) return
+        val signature = Triple(
+            config.enabled,
+            config.hideSim,
+            "${config.countryIsoPropertyValue}|${config.operatorNumericPropertyValue}|${config.alphaPropertyValue}"
+        )
+        if (lastSyncedPropertyState == signature) return
+        lastSyncedPropertyState = signature
+        propertyHooks.writeProofTelephonyProperties()
+    }
+
+    private fun hookServiceStateSurfaces(classLoader: ClassLoader, isPhoneProcess: Boolean) {
         val serviceStateClass = HookBridge.findClassIfExists(
             "android.telephony.ServiceState",
             classLoader
@@ -195,16 +254,23 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         hookTelephonyObjectReaders(classLoader)
         hookServiceStateAccessors(serviceStateClass)
 
-        listOf(
-            "com.android.phone.PhoneInterfaceManager",
-            "com.android.server.TelephonyRegistry"
-        ).forEach { className ->
+        val targetClassNames = if (isPhoneProcess) {
+            listOf("com.android.phone.PhoneInterfaceManager")
+        } else {
+            listOf("com.android.server.TelephonyRegistry")
+        }
+
+        targetClassNames.forEach { className ->
             val targetClass = HookBridge.findClassIfExists(className, classLoader) ?: return@forEach
 
             targetClass.declaredMethods
                 .filter { it.returnType == serviceStateClass }
                 .forEach { method ->
                     HookBridge.hookMethod(method, afterHookedMethod {
+                        if (callerWasRefused()) return@afterHookedMethod
+                        if (isPhoneProcess && !shouldRewriteForCaller(externalClientsOnly = true)) {
+                            return@afterHookedMethod
+                        }
                         val config = activeConfig ?: return@afterHookedMethod
                         rewriteServiceState(result, config.primaryProfile)
                     })
@@ -219,6 +285,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                             args.forEach { rewriteServiceState(it, config.primaryProfile) }
                         },
                         after = { config ->
+                            if (callerWasRefused()) return@around
                             rewriteServiceState(result, config.primaryProfile)
                         }
                     ))
@@ -248,10 +315,9 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
             "getSimOperatorNumericForPhone" to { it.operatorNumeric },
             "getSimOperatorNameForPhone" to { it.alphaLong },
             "getNetworkCountryIsoForPhone" to { it.countryIso },
-            "getNetworkOperatorForPhone" to { it.operatorNumeric },
-            "getNetworkOperatorName" to { it.alphaLong }
+            "getNetworkOperatorForPhone" to { it.operatorNumeric }
         ).forEach { (methodName, valueProvider) ->
-            hookProfileMethod(phoneInterfaceManagerClass, methodName) { param, _ ->
+            hookProfileMethod(phoneInterfaceManagerClass, methodName, externalClientsOnly = true) { param, _ ->
                 valueProvider(
                     profileForSlot(param.args.firstIntOrNull(), allowFallback = false)
                         ?: return@hookProfileMethod ""
@@ -262,14 +328,19 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         mapOf<String, (SimProfile) -> Any?>(
             "getSimCarrierId" to { it.carrierId },
             "getCarrierIdFromSimMccMnc" to { it.carrierId },
-            "getSimSpecificCarrierId" to { it.carrierId }
+            "getSimSpecificCarrierId" to { it.carrierId },
+            "getSubscriptionCarrierId" to { it.carrierId },
+            "getSubscriptionSpecificCarrierId" to { it.carrierId },
+            "getCarrierIdFromMccMnc" to { it.carrierId }
         ).forEach { (methodName, valueProvider) ->
-            hookProfileMethod(phoneInterfaceManagerClass, methodName) { param, method ->
+            hookProfileMethod(phoneInterfaceManagerClass, methodName, externalClientsOnly = true) { param, method ->
                 val profile = when {
+                    methodName == "getCarrierIdFromMccMnc" ->
+                        profileForSlot(param.args.firstIntOrNull(), allowFallback = false)
                     method.parameterTypes.firstOrNull() == Int::class.javaPrimitiveType ->
                         profileForSubId(param.args.firstIntOrNull(), allowFallback = false)
                             ?: profileForSlot(param.args.firstIntOrNull(), allowFallback = false)
-                    else -> hookConfig.primaryProfile
+                    else -> hookConfig.visibleProfiles.firstOrNull()
                 }
                 valueProvider(profile ?: return@hookProfileMethod -1)
             }
@@ -277,10 +348,18 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
 
         mapOf<String, (SimProfile) -> Any?>(
             "getSimCarrierIdName" to { it.alphaLong },
-            "getSimSpecificCarrierIdName" to { it.alphaLong }
+            "getSimSpecificCarrierIdName" to { it.alphaLong },
+            "getSubscriptionCarrierName" to { it.alphaLong },
+            "getSubscriptionSpecificCarrierName" to { it.alphaLong }
         ).forEach { (methodName, valueProvider) ->
-            hookProfileMethod(phoneInterfaceManagerClass, methodName) { _, _ ->
-                valueProvider(hookConfig.primaryProfile)
+            hookProfileMethod(phoneInterfaceManagerClass, methodName, externalClientsOnly = true) { param, method ->
+                val profile = if (method.parameterTypes.firstOrNull() == Int::class.javaPrimitiveType) {
+                    profileForSubId(param.args.firstIntOrNull(), allowFallback = false)
+                        ?: profileForSlot(param.args.firstIntOrNull(), allowFallback = false)
+                } else {
+                    hookConfig.visibleProfiles.firstOrNull()
+                }
+                valueProvider(profile ?: return@hookProfileMethod null)
             }
         }
 
@@ -289,6 +368,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
             "getEquivalentHomePlmns" to { emptyList<String>() },
             "getImei" to { it.imei },
             "getImeiForSlot" to { it.imei },
+            "getPrimaryImei" to { it.imei },
             "getMeid" to { null },
             "getDeviceId" to { it.imei },
             "getDeviceIdForPhone" to { it.imei },
@@ -297,6 +377,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
             hookProfileMethod(
                 phoneInterfaceManagerClass,
                 methodName,
+                externalClientsOnly = true,
                 shouldHandle = { it.enabled || it.uniqueIdentifiers.enabled }
             ) { param, method ->
                 val profile = when {
@@ -321,6 +402,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                 "getTypeAllocationCodeForPhone",
                 "getTypeAllocationCodeForSubscriber"
             ),
+            externalClientsOnly = true,
             shouldHandle = { it.enabled || it.uniqueIdentifiers.enabled }
         ) { param, method ->
             typeAllocationCodeForCall(param, method)
@@ -330,7 +412,8 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
 
         hookAllExistingStringMethods(
             targetClass = phoneInterfaceManagerClass,
-            methodNames = listOf("getLine1NumberForDisplay")
+            methodNames = listOf("getLine1NumberForDisplay"),
+            externalClientsOnly = true
         ) { param, method ->
             phoneNumberForCall(param, method)
         }
@@ -347,6 +430,8 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                 .filter { it.name == methodName && !Modifier.isAbstract(it.modifiers) }
                 .forEach { method ->
                     HookBridge.hookMethod(method, afterHookedMethod {
+                        if (callerWasRefused()) return@afterHookedMethod
+                        if (!shouldRewriteForCaller(externalClientsOnly = true)) return@afterHookedMethod
                         val config = activeConfig ?: return@afterHookedMethod
                         rewriteNestedTelephonyObject(result, config.primaryProfile)
                     })
@@ -363,9 +448,32 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                 "getLine1NumberForSubscriber",
                 "getMsisdn",
                 "getMsisdnForSubscriber"
-            )
+            ),
+            externalClientsOnly = true
         ) { param, method ->
             phoneNumberForCall(param, method)
+        }
+
+        hookAllExistingStringMethods(
+            classLoader = classLoader,
+            className = "com.android.internal.telephony.PhoneSubInfoController",
+            methodNames = listOf(
+                "getIccSerialNumber",
+                "getIccSerialNumberForSubscriber",
+                "getIccSerialNumberWithFeature"
+            ),
+            externalClientsOnly = true
+        ) { param, method ->
+            iccIdForCall(param, method)
+        }
+
+        hookAllExistingStringMethods(
+            classLoader = classLoader,
+            className = "com.android.internal.telephony.PhoneSubInfoController",
+            methodNames = listOf("getGroupIdLevel1ForSubscriber"),
+            externalClientsOnly = true
+        ) { _, _ ->
+            ""
         }
 
         hookAllExistingStringMethods(
@@ -378,6 +486,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                 "getImei",
                 "getImeiForSubscriber"
             ),
+            externalClientsOnly = true,
             shouldHandle = { it.enabled || it.uniqueIdentifiers.enabled }
         ) { param, method ->
             imeiForCall(param, method)
@@ -392,6 +501,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                 "getTypeAllocationCodeForPhone",
                 "getTypeAllocationCodeForSubscriber"
             ),
+            externalClientsOnly = true,
             shouldHandle = { it.enabled || it.uniqueIdentifiers.enabled }
         ) { param, method ->
             typeAllocationCodeForCall(param, method)
@@ -463,21 +573,23 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     }
 
     private fun hookOperatorInfoSurfaces(classLoader: ClassLoader) {
-        val operatorInfoClass = HookBridge.findClassIfExists(
-            "android.telephony.OperatorInfo",
-            classLoader
-        ) ?: return
+        val operatorInfoClasses = listOf(
+            "com.android.internal.telephony.OperatorInfo",
+            "android.telephony.OperatorInfo"
+        ).mapNotNull { findClassQuietly(it, classLoader) }.distinct()
 
-        mapOf<String, (SimProfile) -> Any?>(
-            "getOperatorAlphaLong" to { it.alphaLong },
-            "getOperatorAlphaShort" to { it.alphaShort },
-            "getOperatorNumeric" to { it.operatorNumeric }
-        ).forEach { (methodName, valueProvider) ->
-            hookTelephonyObjectAccessor(operatorInfoClass, methodName, valueProvider)
-        }
+        operatorInfoClasses.forEach { operatorInfoClass ->
+            mapOf<String, (SimProfile) -> Any?>(
+                "getOperatorAlphaLong" to { it.alphaLong },
+                "getOperatorAlphaShort" to { it.alphaShort },
+                "getOperatorNumeric" to { it.operatorNumeric }
+            ).forEach { (methodName, valueProvider) ->
+                hookTelephonyObjectAccessor(operatorInfoClass, methodName, valueProvider)
+            }
 
-        hookTelephonyToString(operatorInfoClass) { instance, profile ->
-            rewriteCommonOperatorFields(instance, profile)
+            hookTelephonyToString(operatorInfoClass) { instance, profile ->
+                rewriteCommonOperatorFields(instance, profile)
+            }
         }
     }
 
@@ -558,17 +670,23 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
             }
     }
 
-    private fun hookSubscriptionServiceSurfaces(classLoader: ClassLoader, externalClientsOnly: Boolean) {
+    private fun hookSubscriptionServiceSurfaces(
+        classLoader: ClassLoader,
+        externalClientsOnly: Boolean,
+        optional: Boolean = false
+    ) {
         val serviceClasses = listOf(
-            "com.android.server.telephony.subscription.SubscriptionManagerService",
-            "com.android.server.telephony.SubscriptionController",
             "com.android.internal.telephony.subscription.SubscriptionManagerService",
-            "com.android.internal.telephony.SubscriptionController"
-        ).mapNotNull { HookBridge.findClassIfExists(it, classLoader) }
+            "com.android.server.telephony.subscription.SubscriptionManagerService",
+            "com.android.internal.telephony.SubscriptionController",
+            "com.android.server.telephony.SubscriptionController"
+        ).mapNotNull { findClassQuietly(it, classLoader) }.distinct()
 
         if (serviceClasses.isEmpty()) {
-            HookLog.w(HookLog.Module.SIM, "Subscription service not found for SIM proof")
-            HookStatusRecorder.degrade("no SubscriptionManagerService class")
+            if (!optional) {
+                HookLog.w(HookLog.Module.SIM, "Subscription service not found for SIM proof")
+                HookStatusRecorder.degrade("no SubscriptionManagerService class")
+            }
             return
         }
 
@@ -603,7 +721,11 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private fun hookSubscriptionPhoneNumberReaders(serviceClass: Class<*>, externalClientsOnly: Boolean = false) {
         hookAllExistingStringMethods(
             targetClass = serviceClass,
-            methodNames = listOf("getPhoneNumber", "getPhoneNumberFromFirstAvailableSource"),
+            methodNames = listOf(
+                "getPhoneNumber",
+                "getPhoneNumberFromFirstAvailableSource",
+                "getLastKnownPhoneNumberFromFirstAvailableSource"
+            ),
             externalClientsOnly = externalClientsOnly
         ) { param, _ ->
             profileForSubId(param.args.firstIntOrNull(), allowFallback = false)?.phoneNumber
@@ -802,7 +924,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
                     }
                 },
                 after = { config ->
-                    if (shouldRewriteForCaller(externalClientsOnly)) {
+                    if (!callerWasRefused() && shouldRewriteForCaller(externalClientsOnly)) {
                         result = config.visibleProfiles.map { it.subId }.toIntArray()
                     }
                 }
@@ -820,6 +942,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
 
         methods.forEach { method ->
             HookBridge.hookMethod(method, afterHookedMethod {
+                if (callerWasRefused()) return@afterHookedMethod
                 if (!spoofingActive.get()) return@afterHookedMethod
                 if (!hookConfig.enabled || !shouldRewriteForCaller(externalClientsOnly)) return@afterHookedMethod
                 result = rewriteSubscriptionResult(
@@ -960,6 +1083,18 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         return profile?.phoneNumber
     }
 
+    private fun iccIdForCall(param: MethodHookParam, method: Method): String? {
+        val firstInt = param.args.firstIntOrNull()
+        val profile = when {
+            method.name.contains("ForSubscriber", ignoreCase = true) ->
+                profileForSubId(firstInt, allowFallback = firstInt == null)
+            method.parameterTypes.firstOrNull() == Int::class.javaPrimitiveType ->
+                profileForSubId(firstInt, allowFallback = false)
+            else -> profileForTelephonyManager(param)
+        }
+        return profile?.iccId
+    }
+
     /**
      * Which SIM a hooked call refers to, plus the slot to key per-slot
      * identifiers (IMEI, TAC) by.
@@ -1030,21 +1165,11 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     }
 
     private fun profileForSlot(slotIndex: Int?, allowFallback: Boolean = true): SimProfile? {
-        if (hookConfig.visibleProfilesBySlot.isEmpty()) return null
-        if (slotIndex != null) {
-            hookConfig.visibleProfilesBySlot[slotIndex]?.let { return it }
-            if (!allowFallback) return null
-        }
-        return hookConfig.visibleProfiles.firstOrNull()
+        return resolveSimProfileBySlot(hookConfig, slotIndex, allowFallback)
     }
 
     private fun profileForSubId(subId: Int?, allowFallback: Boolean = true): SimProfile? {
-        if (hookConfig.visibleProfiles.isEmpty()) return null
-        if (subId != null) {
-            hookConfig.visibleProfiles.firstOrNull { it.subId == subId }?.let { return it }
-            if (!allowFallback) return null
-        }
-        return hookConfig.visibleProfiles.firstOrNull()
+        return resolveSimProfileBySubId(hookConfig, subId, allowFallback)
     }
 
     private fun profileForSubscriptionInfo(subscriptionInfo: Any?): SimProfile? {
@@ -1086,4 +1211,33 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private fun getIntFieldIfExists(instance: Any?, fieldName: String): Int? {
         return getFieldValue(instance, fieldName).asIntOrNull()
     }
+}
+
+private fun findClassQuietly(className: String, classLoader: ClassLoader?): Class<*>? =
+    runCatching { HookBridge.findClass(className, classLoader) }.getOrNull()
+
+internal fun resolveSimProfileBySlot(
+    config: SimHookConfig,
+    slotIndex: Int?,
+    allowFallback: Boolean = true
+): SimProfile? {
+    if (config.visibleProfilesBySlot.isEmpty()) return null
+    if (slotIndex != null && slotIndex >= 0 && slotIndex != Int.MAX_VALUE) {
+        config.visibleProfilesBySlot[slotIndex]?.let { return it }
+        if (!allowFallback) return null
+    }
+    return config.visibleProfiles.firstOrNull()
+}
+
+internal fun resolveSimProfileBySubId(
+    config: SimHookConfig,
+    subId: Int?,
+    allowFallback: Boolean = true
+): SimProfile? {
+    if (config.visibleProfiles.isEmpty()) return null
+    if (subId != null && subId > 0 && subId != Int.MAX_VALUE) {
+        config.visibleProfiles.firstOrNull { it.subId == subId }?.let { return it }
+        if (!allowFallback) return null
+    }
+    return config.visibleProfiles.firstOrNull()
 }

@@ -1,4 +1,6 @@
 system
 com.android.providers.settings
+com.android.bluetooth
+com.android.phone
 com.google.android.gms
 asia.nana7mi.arirang

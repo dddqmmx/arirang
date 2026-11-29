@@ -32,14 +32,13 @@ class HookRegistry {
     private val modules = listOf(
         SystemServerHook(),
         FuckClipboard(),
-        // Android 17 migration: low-cost hooks enabled; high-cost hooks (SIM/Bluetooth/Location/Process) remain disabled.
-        // FuckSim(),
+        FuckSim(),
         FuckWifi(),
-        // FuckBluetooth(),
-        // FuckLocation(),
+        FuckBluetooth(),
+        FuckLocation(),
         FuckSettingsProvider(),
         FuckGms(),
-        // FuckProcess(),
+        FuckProcess(),
         FuckPackageList(),
         FuckVpnStatus(),
         FuckAppLocale(),
