@@ -99,9 +99,12 @@ object HookLogSettings {
         ).toJson()
     }
 
-    @Suppress("DEPRECATION")
-    private fun prefs(context: Context) =
+    private fun prefs(context: Context): SharedPreferences = try {
+        @Suppress("DEPRECATION")
         context.getSharedPreferences(PREFS_NAME, Context.MODE_WORLD_READABLE)
+    } catch (_: SecurityException) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     fun prefKey(key: String): String = KEY_PREFIX_ENABLED + key
 
@@ -109,6 +112,7 @@ object HookLogSettings {
         if (sharedPrefs.contains(KEY_LAST_MODIFIED)) return
 
         val privatePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (sharedPrefs === privatePrefs) return
         if (!privatePrefs.contains(KEY_LAST_MODIFIED) &&
             MODULE_KEYS.none { privatePrefs.contains(prefKey(it)) }
         ) {

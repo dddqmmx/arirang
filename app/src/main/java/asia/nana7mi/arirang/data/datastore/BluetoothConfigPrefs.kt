@@ -149,7 +149,10 @@ object BluetoothConfigPrefs {
     private const val MAX_DEVICES = 256
     private val MAC_ADDRESS = Regex("^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
-    @Suppress("DEPRECATION")
-    private fun prefs(context: Context) =
+    private fun prefs(context: Context): SharedPreferences = try {
+        @Suppress("DEPRECATION")
         context.getSharedPreferences(PREFS_NAME, Context.MODE_WORLD_READABLE)
+    } catch (_: SecurityException) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 }

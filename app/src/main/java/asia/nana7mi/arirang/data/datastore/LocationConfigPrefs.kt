@@ -225,6 +225,7 @@ object LocationConfigPrefs {
         if (sharedPrefs.contains(KEY_LAST_MODIFIED)) return
 
         val privatePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (sharedPrefs === privatePrefs) return
         if (!privatePrefs.contains(KEY_LAST_MODIFIED) &&
             !privatePrefs.contains(KEY_ENABLED)
         ) {

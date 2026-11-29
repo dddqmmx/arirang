@@ -183,15 +183,18 @@ object WifiConfigPrefs {
         "^(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)$"
     )
 
-    @Suppress("DEPRECATION")
-    private fun prefs(context: Context) =
+    private fun prefs(context: Context): SharedPreferences = try {
+        @Suppress("DEPRECATION")
         context.getSharedPreferences(PREFS_NAME, Context.MODE_WORLD_READABLE)
+    } catch (_: SecurityException) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private fun migratePrivatePrefsIfNeeded(context: Context, sharedPrefs: SharedPreferences) {
         if (sharedPrefs.contains(KEY_LAST_MODIFIED)) return
 
         val privatePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!privatePrefs.contains(KEY_LAST_MODIFIED)) return
+        if (sharedPrefs === privatePrefs || !privatePrefs.contains(KEY_LAST_MODIFIED)) return
 
         sharedPrefs.edit(commit = true) {
             putBoolean(KEY_ENABLED, privatePrefs.getBoolean(KEY_ENABLED, false))
