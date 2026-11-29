@@ -114,6 +114,19 @@ internal fun spoofNmea(nmea: String, profile: LocationProfile): String {
     return withChecksum(originalParts.joinToString(","))
 }
 
+internal fun spoofNmeaBuffer(buffer: ByteArray, length: Int, profile: LocationProfile): Int {
+    if (length <= 0 || length > buffer.size) return length
+    val original = String(buffer, 0, length, Charsets.US_ASCII)
+    val trimmed = original.trimEnd('\r', '\n')
+    val suffix = original.substring(trimmed.length)
+    val rewritten = spoofNmea(trimmed, profile)
+    if (rewritten == trimmed) return length
+    val bytes = (rewritten + suffix).toByteArray(Charsets.US_ASCII)
+    if (bytes.size > buffer.size) return length
+    System.arraycopy(bytes, 0, buffer, 0, bytes.size)
+    return bytes.size
+}
+
 private fun Location.applyProfile(profile: LocationProfile, providerName: String) {
     provider = providerName
     latitude = profile.latitude
@@ -129,6 +142,9 @@ private fun Location.applyProfile(profile: LocationProfile, providerName: String
     speedAccuracyMetersPerSecond = MOCK_SPEED_ACCURACY
     bearingAccuracyDegrees = MOCK_BEARING_ACCURACY
 
+    runCatching {
+        isMock = false
+    }
     runCatching {
         HookBridge.callMethod(this, "setIsFromMockProvider", false)
     }

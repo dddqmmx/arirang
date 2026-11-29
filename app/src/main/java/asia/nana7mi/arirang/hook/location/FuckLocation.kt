@@ -7,8 +7,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.IInterface
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import asia.nana7mi.arirang.BuildConfig
+import asia.nana7mi.arirang.hook.gms.successStatus
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
 import asia.nana7mi.arirang.hook.api.BaseHookModule
 import asia.nana7mi.arirang.hook.xposed.HookBridge
@@ -24,6 +26,7 @@ import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.caller.Callers
 
@@ -54,7 +57,7 @@ class FuckLocation : BaseHookModule(
         private const val STATUS_DELIVERY_DEDUP_WINDOW_MS = 1_000L
         private const val PROACTIVE_UPDATES_DELAY_MS = 200L
         private const val PROACTIVE_UPDATES_DEDUP_WINDOW_MS = 2_000L
-        private const val LOCATION_RECEIVER_TYPE_STATUS = 4
+        private const val CONFIG_REFRESH_DELAY_MS = 400L
 
         private val GNSS_CLASSES = arrayOf(
             "com.android.server.location.gnss.hal.GnssNative",
@@ -63,10 +66,25 @@ class FuckLocation : BaseHookModule(
         )
     }
 
+    // location_config_prefs is served over ArirangService once the host Application starts.
+    override val installsBeforeConfigIsKnown: Boolean = true
+
     // Zygote specialize / Xposed module load 时尚无 main looper，不能在字段初始化时 new Handler。
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val hookedClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+    private val serviceBindWired = AtomicBoolean(false)
+
+    private val serviceConnectionListener = ArirangClient.ConnectionListener {
+        // Prime both ArirangClient's snapshot cache and LocationConfig's store once ArirangService
+        // connects, so the very first location IPC call already sees the decoded config.
+        LocationConfig.store.refresh()
+        Looper.getMainLooper()?.let { main ->
+            Handler(main).postDelayed({
+                LocationConfig.current(force = true)
+            }, CONFIG_REFRESH_DELAY_MS)
+        }
+    }
 
     // receiverPackages —— 注册时（getCallingUid 仍指向真正请求方）把投递用的 callback/listener
     //   binder 绑定到包名；key 为 GMS 持有的 BinderProxy，使用 WeakHashMap，GMS 注销后自动回收。
@@ -91,15 +109,36 @@ class FuckLocation : BaseHookModule(
                 "android" -> {
                     hookLocationManagerService(param.classLoader)
                     hookProviderManager(param.classLoader)
-                    hookAndroidFusedProvider(param.classLoader)
+                    hookAndroidFusedProvider(param.classLoader, optional = true)
                     hookGnssReports(param.classLoader)
-                    hookFrameworkLocationResult(param.classLoader)
+                    // Do not hook android.location.LocationResult globally inside system_server:
+                    // ListenerMultiplexer delivers on FgThread (callingUid=1000), where a global
+                    // LocationResult hook clobbers per-package profiles back to defaultProfile.
+                    // system_server paths are already covered per-caller at LocationManagerService
+                    // and LocationProviderManager$*Registration.acceptLocationChange().
                 }
                 "com.android.location.fused" -> {
-                    hookAndroidFusedProvider(param.classLoader)
-                    hookFrameworkLocationResult(param.classLoader)
+                    val inSystemServer = isSystemServerProcess(param.processName)
+                    if (!inSystemServer) {
+                        hookApplicationContext()
+                    }
+                    hookAndroidFusedProvider(param.classLoader, optional = false)
+                    // FusedLocation.apk runs inside system_server (sharedUserId=android.uid.system)
+                    // on Android 12-17. Never install a process-wide android.location.LocationResult
+                    // hook inside system_server: LocationTransport calls getLastLocation()/asList()
+                    // after Binder.clearCallingIdentity() (uid=1000), clobbering per-package profiles.
+                    if (!inSystemServer) {
+                        hookFrameworkLocationResult(param.classLoader)
+                    }
                 }
                 "com.google.android.gms" -> {
+                    // system_server loads GMS APKs/resources via createPackageContext(), which fires
+                    // onPackageReady("com.google.android.gms") inside system_server. Never install
+                    // GMS-process hooks (Location.writeToParcel / LocationResult) inside system_server,
+                    // or FgThread / clearCallingIdentity() deliveries will clobber per-package profiles.
+                    if (isSystemServerProcess(param.processName)) {
+                        return
+                    }
                     hookApplicationContext()
                     hookGmsReceiverBinding(param.classLoader)
                     hookLocationAccessors()
@@ -118,7 +157,12 @@ class FuckLocation : BaseHookModule(
         }
     }
 
+    private fun isSystemServerProcess(processName: String): Boolean =
+        Process.myUid() == Process.SYSTEM_UID || processName == "system_server" || processName == "system"
+
     private fun hookApplicationContext() {
+        if (!serviceBindWired.compareAndSet(false, true)) return
+        ArirangClient.addConnectionListener(serviceConnectionListener)
         Targets.onApplicationContext { context ->
             ArirangClient.autoBindCurrentUser(context)
         }
@@ -201,17 +245,17 @@ class FuckLocation : BaseHookModule(
      * 若同步路径（getLastLocation）已先完成交付，则 type-4 路径跳过，避免重复投递。
      */
     private fun scheduleProactiveFakeDelivery(holder: Any, callbackProxy: IInterface) {
-        val receiverType = runCatching { HookBridge.getIntField(holder, "a") }.getOrNull()
         val profile = profiles.forCurrentCaller() ?: return
         val binder = callbackProxy.asBinder() ?: return
         val pkg = receiverPackages[binder]
         val cl = holder.javaClass.classLoader
         val proxyRef = WeakReference(callbackProxy)
+        val statusMethod = callbackProxy.javaClass.findStatusLocationMethod()
 
         mainHandler.postDelayed({
             val proxy = proxyRef.get() ?: return@postDelayed
-            if (receiverType == LOCATION_RECEIVER_TYPE_STATUS) {
-                deliverProactiveStatusLocation(proxy, binder, profile, cl)
+            if (statusMethod != null) {
+                deliverProactiveStatusLocation(proxy, statusMethod, binder, profile, cl)
             } else {
                 deliverProactiveUpdateLocation(
                     target = proxy,
@@ -227,6 +271,7 @@ class FuckLocation : BaseHookModule(
 
     private fun deliverProactiveStatusLocation(
         callbackProxy: IInterface,
+        statusMethod: Method,
         binder: IBinder,
         profile: LocationProfile,
         classLoader: ClassLoader?
@@ -234,11 +279,23 @@ class FuckLocation : BaseHookModule(
         if (!markStatusDelivered(binder)) return
         runCatching {
             val statusClass = HookBridge.findClass("com.google.android.gms.common.api.Status", classLoader)
-            val statusOk = HookBridge.getStaticObjectField(statusClass, "b")
+            val statusOk = statusClass.successStatus()
             val fakeLoc = fakeLocation(profile)
-            HookBridge.callMethod(callbackProxy, "a", statusOk, fakeLoc)
+            val callArgs = Array<Any?>(statusMethod.parameterTypes.size) { index ->
+                when (statusMethod.parameterTypes[index].name) {
+                    "com.google.android.gms.common.api.Status" -> statusOk
+                    "android.location.Location" -> fakeLoc
+                    else -> null
+                }
+            }
+            statusMethod.isAccessible = true
+            statusMethod.invoke(callbackProxy, *callArgs)
             HookLog.d(HookLog.Module.LOCATION, "proactive fake delivery for getCurrentLocation")
         }.onFailure {
+            HookLog.w(
+                HookLog.Module.LOCATION,
+                "proactive fake delivery for getCurrentLocation failed: ${it.message}"
+            )
             synchronized(deliveredStatusCallbacks) {
                 deliveredStatusCallbacks.remove(binder)
             }
@@ -355,10 +412,11 @@ class FuckLocation : BaseHookModule(
             current.declaredMethods.forEach { method ->
                 if (Modifier.isStatic(method.modifiers)) return@forEach
                 if (method.parameterTypes.isEmpty()) return@forEach
-                if (!method.parameterTypes.any {
-                        it == Location::class.java || it.name.endsWith(".LocationResult")
-                    }
-                ) {
+                val acceptsLocationOrResult = method.parameterTypes.any {
+                    it == Location::class.java || it.name.endsWith(".LocationResult")
+                }
+                val acceptsLocationList = method.isLocationListCallbackMethod()
+                if (!acceptsLocationOrResult && !acceptsLocationList) {
                     return@forEach
                 }
 
@@ -406,12 +464,12 @@ class FuckLocation : BaseHookModule(
         classLoader: ClassLoader?,
         location: Location
     ): Any? {
-        val resultClass = HookBridge.findClassIfExists(className, classLoader) ?: return null
-        runCatching {
-            return HookBridge.callStaticMethod(resultClass, "create", location)
-        }
+        val resultClass = findClassQuietly(className, classLoader) ?: return null
         runCatching {
             return HookBridge.callStaticMethod(resultClass, "create", listOf(location))
+        }
+        runCatching {
+            return HookBridge.callStaticMethod(resultClass, "create", location)
         }
         runCatching {
             return HookBridge.newInstance(resultClass, listOf(location))
@@ -425,10 +483,11 @@ class FuckLocation : BaseHookModule(
         if (value is IInterface) return true
         if (value.javaClass.hasLocationCallbackMethod()) return true
         return value.javaClass.declaredMethods.any { method ->
-            !Modifier.isStatic(method.modifiers) &&
+            !Modifier.isStatic(method.modifiers) && (
                 method.parameterTypes.any {
                     it == Location::class.java || it.name.endsWith(".LocationResult")
-                }
+                } || method.isLocationListCallbackMethod()
+            )
         }
     }
 
@@ -566,6 +625,7 @@ class FuckLocation : BaseHookModule(
         hookLocationReceiverDelivery(lmsClass)
 
         HookBridge.hookAllMethods(lmsClass, "getLastLocation", afterHookedMethod {
+            if (hasThrowable()) return@afterHookedMethod
             val profile = profiles.forArgs(args) ?: return@afterHookedMethod
             val provider = providerFromArgs(args)
             result = fakeLocation(profile, provider)
@@ -575,12 +635,15 @@ class FuckLocation : BaseHookModule(
             )
         })
 
-        HookBridge.hookAllMethods(lmsClass, "getCurrentLocation", beforeHookedMethod {
-            val profile = profiles.forArgs(args) ?: return@beforeHookedMethod
-            val callback = args.firstOrNull { it?.javaClass?.hasLocationCallbackMethod() == true } ?: return@beforeHookedMethod
+        HookBridge.hookAllMethods(lmsClass, "getCurrentLocation", afterHookedMethod {
+            if (hasThrowable()) return@afterHookedMethod
+            val profile = profiles.forArgs(args) ?: return@afterHookedMethod
+            val callback = args.firstOrNull { it?.javaClass?.hasLocationCallbackMethod() == true } ?: return@afterHookedMethod
             val location = fakeLocation(profile, providerFromArgs(args))
             if (callback.dispatchLocation(location)) {
-                result = null
+                // Cancel the active provider request so GNSS/network hardware does not keep
+                // running after we already answered the one-shot callback.
+                result?.let { signal -> runCatching { HookBridge.callMethod(signal, "cancel") } }
                 HookLog.d(
                     HookLog.Module.LOCATION,
                     "spoofed getCurrentLocation provider=${location.provider} caller=${Callers.fromArgs(args)}"
@@ -593,7 +656,7 @@ class FuckLocation : BaseHookModule(
             "requestLocationUpdatesWithPackageName",
             "registerLocationListener",
             "registerLocationPendingIntent"
-        ).forEach { methodName ->
+        ).filter { lmsClass.hasDeclaredMethodInHierarchy(it) }.forEach { methodName ->
             HookBridge.hookAllMethods(lmsClass, methodName, hookedMethod(
                 before = {
                     val profile = profiles.forArgs(args) ?: return@hookedMethod
@@ -604,6 +667,7 @@ class FuckLocation : BaseHookModule(
                     }
                 },
                 after = {
+                    if (hasThrowable()) return@hookedMethod
                     val profile = profiles.forArgs(args) ?: return@hookedMethod
                     val provider = providerFromArgs(args)
                     val pkg = Callers.fromArgs(args)
@@ -705,31 +769,43 @@ class FuckLocation : BaseHookModule(
 
         // 注册时 framework 会读 last location；若 elapsedRealtime 过旧会被 maxUpdateAge 丢掉。
         // 对 last-location 读路径直接返回“新鲜”假坐标，确保仅订 network 的客户端能立刻收到。
-        listOf("getLastLocation", "getLastLocationUnsafe", "getLastLocationLocked").forEach { methodName ->
-            HookBridge.hookAllMethods(providerManagerClass, methodName, afterHookedMethod {
-                // Per-caller, not global. LocationManagerService.getLastLocation
-                // delegates here inside the caller's own Binder transaction, so
-                // this after-hook runs *before* the LMS-level one. Resolving
-                // globally overwrote the result with the default profile, and the
-                // LMS hook -- which correctly resolves null for an opted-out
-                // package and returns early -- then had nothing left to undo. A
-                // user's explicit "don't spoof this app" had no effect on the
-                // most common location API on the platform.
-                val profile = profiles.forArgs(args) ?: return@afterHookedMethod
-                val provider = providerNameOf(thisObject)
-                when (val current = result) {
-                    is Location -> result = current.spoofed(profile).also {
-                        // spoofed() 已刷新 time/elapsedRealtimeNanos
+        listOf("getLastLocation", "getLastLocationUnsafe", "getLastLocationLocked")
+            .filter { providerManagerClass.hasDeclaredMethodInHierarchy(it) }
+            .forEach { methodName ->
+                HookBridge.hookAllMethods(providerManagerClass, methodName, afterHookedMethod {
+                    if (hasThrowable()) return@afterHookedMethod
+                    // Per-caller, not global. LocationManagerService.getLastLocation
+                    // delegates here inside the caller's own Binder transaction, so
+                    // this after-hook runs *before* the LMS-level one. Resolving
+                    // globally overwrote the result with the default profile, and the
+                    // LMS hook -- which correctly resolves null for an opted-out
+                    // package and returns early -- then had nothing left to undo. A
+                    // user's explicit "don't spoof this app" had no effect on the
+                    // most common location API on the platform.
+                    //
+                    // Also skip unattributed internal getLastLocationUnsafe() calls (such as
+                    // Registration.onActive() after Binder.clearCallingIdentity(), uid=1000,
+                    // no CallerIdentity arg) so opted-out apps do not receive a global spoof;
+                    // active deliveries are spoofed per-caller in acceptLocationChange() and LMS.
+                    if (methodName == "getLastLocationUnsafe" &&
+                        Callers.fromArgs(args) == null &&
+                        Binder.getCallingUid() == Process.SYSTEM_UID
+                    ) {
+                        return@afterHookedMethod
                     }
-                    null -> result = fakeLocation(profile, provider)
-                    else -> {
-                        if (current.javaClass.name.endsWith(".LocationResult")) {
-                            rewriteLocationResult(current, profile)
+                    val profile = profiles.forArgs(args) ?: return@afterHookedMethod
+                    val provider = providerNameOf(thisObject)
+                    when (val current = result) {
+                        is Location -> result = current.spoofed(profile)
+                        null -> result = fakeLocation(profile, provider)
+                        else -> {
+                            if (current.javaClass.name.endsWith(".LocationResult")) {
+                                rewriteLocationResult(current, profile)
+                            }
                         }
                     }
-                }
-            })
-        }
+                })
+            }
 
         // 注册 listener 后主动 report 一次，覆盖“没有 last / last 被过滤”的路径。
         listOf(
@@ -737,8 +813,9 @@ class FuckLocation : BaseHookModule(
             "registerWithService",
             "onRegistrationActive",
             "setRealRequestLocked"
-        ).forEach { methodName ->
+        ).filter { providerManagerClass.hasDeclaredMethodInHierarchy(it) }.forEach { methodName ->
             HookBridge.hookAllMethods(providerManagerClass, methodName, afterHookedMethod {
+                if (hasThrowable()) return@afterHookedMethod
                 // Resolved here, inside the registering caller's transaction, so
                 // an opted-out app registering no longer triggers an injection.
                 // Note the residual limitation: injectProviderLocation reports to
@@ -756,23 +833,39 @@ class FuckLocation : BaseHookModule(
         }
 
         // Registration 激活时也会尝试交付 last location；在 Registration 层再补一刀。
-        providerManagerClass.declaredClasses
-            .filter { it.simpleName.contains("Registration") }
-            .forEach { registrationClass ->
+        // Android 17 R8 strips MemberClasses metadata from services.jar, so
+        // providerManagerClass.declaredClasses can be empty; resolve known inner classes explicitly.
+        val registrationClasses = buildSet {
+            addAll(providerManagerClass.declaredClasses.filter { it.simpleName.contains("Registration") })
+            listOf(
+                "com.android.server.location.provider.LocationProviderManager\$Registration",
+                "com.android.server.location.provider.LocationProviderManager\$LocationRegistration",
+                "com.android.server.location.provider.LocationProviderManager\$LocationListenerRegistration",
+                "com.android.server.location.provider.LocationProviderManager\$LocationPendingIntentRegistration",
+                "com.android.server.location.provider.LocationProviderManager\$GetCurrentLocationListenerRegistration"
+            ).mapNotNullTo(this) { findClassQuietly(it, classLoader) }
+        }
+        registrationClasses.forEach { registrationClass ->
                 if (!hookedClasses.add(registrationClass)) return@forEach
-                listOf("onActive", "onListenerRegister", "deliverLastLocation").forEach { methodName ->
-                    HookBridge.hookAllMethods(registrationClass, methodName, afterHookedMethod {
-                        val profile = profiles.forReceiver(thisObject) ?: profiles.globalProfileIgnoringPerPackage()
-                            ?: return@afterHookedMethod
-                        val provider = providerNameOf(thisObject)
-                        scheduleProactiveUpdateDelivery(
-                            target = thisObject,
-                            profile = profile,
-                            provider = provider,
-                            packageName = Callers.fromObject(thisObject)
-                        )
-                    })
-                }
+                registrationClass.declaredMethods
+                    .filter { it.name in setOf("onActive", "onListenerRegister", "deliverLastLocation") }
+                    .forEach { method ->
+                        HookBridge.hookMethod(method, afterHookedMethod {
+                            val callerPkg = Callers.fromObject(thisObject)
+                            val profile = if (callerPkg != null) {
+                                profiles.forPackage(callerPkg)
+                            } else {
+                                profiles.globalProfileIgnoringPerPackage()
+                            } ?: return@afterHookedMethod
+                            val provider = providerNameOf(thisObject)
+                            scheduleProactiveUpdateDelivery(
+                                target = thisObject,
+                                profile = profile,
+                                provider = provider,
+                                packageName = callerPkg
+                            )
+                        })
+                    }
                 registrationClass.declaredMethods
                     .filter { method ->
                         method.parameterTypes.any {
@@ -785,16 +878,40 @@ class FuckLocation : BaseHookModule(
                     }
                     .forEach { method ->
                         HookBridge.hookMethod(method, beforeHookedMethod {
-                            val profile = profiles.forReceiver(thisObject) ?: profiles.globalProfileIgnoringPerPackage()
-                                ?: return@beforeHookedMethod
+                            val callerPkg = Callers.fromObject(thisObject)
+                            val profile = if (callerPkg != null) {
+                                profiles.forPackage(callerPkg)
+                            } else {
+                                profiles.globalProfileIgnoringPerPackage()
+                            } ?: return@beforeHookedMethod
+                            val provider = providerNameOf(thisObject)
                             args.forEachIndexed { index, arg ->
-                                args[index] = rewriteLocationContainer(arg, profile)
+                                args[index] = when {
+                                    arg is Location -> arg.spoofed(profile)
+                                    arg != null && arg.javaClass.name == "android.location.LocationResult" -> {
+                                        val argProvider = runCatching {
+                                            (HookBridge.callMethod(arg, "getLastLocation") as? Location)?.provider
+                                        }.getOrNull() ?: provider
+                                        // Allocate a fresh LocationResult so rewriting for one app's
+                                        // per-package profile never mutates a shared result delivered
+                                        // to other listeners on the same provider.
+                                        createLocationResult(
+                                            className = "android.location.LocationResult",
+                                            classLoader = arg.javaClass.classLoader,
+                                            location = fakeLocation(profile, argProvider)
+                                        ) ?: rewriteLocationContainer(arg, profile)
+                                    }
+                                    else -> rewriteLocationContainer(arg, profile)
+                                }
                             }
                         })
                     }
             }
 
-        HookLog.i(HookLog.Module.LOCATION, "hooked LocationProviderManager last/register inject")
+        HookLog.i(
+            HookLog.Module.LOCATION,
+            "hooked LocationProviderManager last/register inject (${registrationClasses.size} registration class(es))"
+        )
     }
 
     private fun providerNameOf(managerOrRegistration: Any?): String {
@@ -853,11 +970,12 @@ class FuckLocation : BaseHookModule(
         }
     }
 
-    private fun hookAndroidFusedProvider(classLoader: ClassLoader) {
-        val fusedProviderClass = HookBridge.findClassIfExists(
-            "com.android.location.fused.FusedLocationProvider",
-            classLoader
-        ) ?: return
+    private fun hookAndroidFusedProvider(classLoader: ClassLoader, optional: Boolean = false) {
+        val fusedProviderClass = if (optional) {
+            findClassQuietly("com.android.location.fused.FusedLocationProvider", classLoader)
+        } else {
+            HookBridge.findClassIfExists("com.android.location.fused.FusedLocationProvider", classLoader)
+        } ?: return
         if (!hookedClasses.add(fusedProviderClass)) return
 
         HookBridge.hookAllMethods(fusedProviderClass, "chooseBestLocation", afterHookedMethod {
@@ -919,10 +1037,21 @@ class FuckLocation : BaseHookModule(
         ) ?: return
         hookLocationResultClass(resultClass)
 
-        HookBridge.hookAllMethods(resultClass, "extractResult", afterHookedMethod {
-            val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
-            result = rewriteLocationContainer(result, profile)
-        })
+        // Hook static Intent extractors structurally (extractResult is obfuscated in modern GMS).
+        resultClass.declaredMethods
+            .filter { method ->
+                Modifier.isStatic(method.modifiers) &&
+                    method.returnType == resultClass &&
+                    method.parameterTypes.size == 1 &&
+                    method.parameterTypes[0].name == "android.content.Intent"
+            }
+            .forEach { method ->
+                HookBridge.hookMethod(method, afterHookedMethod {
+                    if (hasThrowable()) return@afterHookedMethod
+                    val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
+                    result = rewriteLocationContainer(result, profile)
+                })
+            }
     }
 
     private fun hookGoogleLocationCallbacks(classLoader: ClassLoader) {
@@ -992,7 +1121,8 @@ class FuckLocation : BaseHookModule(
     }
 
     private fun hookGmsInternalLocationService(classLoader: ClassLoader) {
-        // GMS location service implementation and common internal classes
+        // GMS location service implementation and common internal classes (quiet lookup for
+        // optional/obfuscated legacy names so missing classes do not degrade runtime status).
         val serviceClasses = listOf(
             "com.google.android.gms.location.internal.zzas",
             "com.google.android.gms.location.internal.zzat",
@@ -1005,7 +1135,7 @@ class FuckLocation : BaseHookModule(
         )
         
         serviceClasses.forEach { className ->
-            val clazz = HookBridge.findClassIfExists(className, classLoader) ?: return@forEach
+            val clazz = findClassQuietly(className, classLoader) ?: return@forEach
             if (!hookedClasses.add(clazz)) return@forEach
             
             clazz.declaredMethods.forEach { method ->
@@ -1042,10 +1172,11 @@ class FuckLocation : BaseHookModule(
             "com.google.android.gms.location.internal.zzbc"
         )
         apiImpls.forEach { className ->
-            val clazz = HookBridge.findClassIfExists(className, classLoader) ?: return@forEach
+            val clazz = findClassQuietly(className, classLoader) ?: return@forEach
             if (!hookedClasses.add(clazz)) return@forEach
             
             HookBridge.hookAllMethods(clazz, "getLastLocation", afterHookedMethod {
+                if (hasThrowable()) return@afterHookedMethod
                 val profile = profiles.forArgs(args) ?: profiles.forCurrentCaller() ?: return@afterHookedMethod
                 result = rewriteLocationContainer(result, profile)
                 if (result != null) {
@@ -1065,6 +1196,7 @@ class FuckLocation : BaseHookModule(
                     }
                 },
                 after = {
+                    if (hasThrowable()) return@hookedMethod
                     val profile = profiles.forArgs(args) ?: profiles.forCurrentCaller() ?: return@hookedMethod
                     val pkg = Callers.fromArgs(args)
                         ?: Callers.packageFor(Binder.getCallingUid())
@@ -1086,19 +1218,30 @@ class FuckLocation : BaseHookModule(
     private fun hookLocationResultClass(resultClass: Class<*>) {
         if (!hookedClasses.add(resultClass)) return
 
-        listOf("asList", "getLocations").forEach { methodName ->
-            HookBridge.hookAllMethods(resultClass, methodName, afterHookedMethod {
-                val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
-                result = rewriteLocationContainer(result, profile)
-            })
-        }
-
-        HookBridge.hookAllMethods(resultClass, "getLastLocation", afterHookedMethod {
-            val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
-            if (result is Location) {
-                result = (result as Location).spoofed(profile)
+        // Hook list-returning and Location-returning no-arg getters structurally so both AOSP
+        // (`asList`, `getLastLocation`) and obfuscated GMS (`a()`) are covered cleanly.
+        resultClass.declaredMethods
+            .filter { !Modifier.isStatic(it.modifiers) && it.parameterTypes.isEmpty() }
+            .forEach { method ->
+                when {
+                    List::class.java.isAssignableFrom(method.returnType) -> {
+                        HookBridge.hookMethod(method, afterHookedMethod {
+                            if (hasThrowable()) return@afterHookedMethod
+                            val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
+                            result = rewriteLocationContainer(result, profile)
+                        })
+                    }
+                    method.returnType == Location::class.java -> {
+                        HookBridge.hookMethod(method, afterHookedMethod {
+                            if (hasThrowable()) return@afterHookedMethod
+                            val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
+                            if (result is Location) {
+                                result = (result as Location).spoofed(profile)
+                            }
+                        })
+                    }
+                }
             }
-        })
 
         HookBridge.hookAllMethods(resultClass, "writeToParcel", beforeHookedMethod {
             val profile = profiles.forCurrentCaller() ?: return@beforeHookedMethod
@@ -1109,6 +1252,7 @@ class FuckLocation : BaseHookModule(
             val creator = HookBridge.getStaticObjectField(resultClass, "CREATOR")
             if (creator != null && hookedClasses.add(creator.javaClass)) {
                 HookBridge.hookAllMethods(creator.javaClass, "createFromParcel", afterHookedMethod {
+                    if (hasThrowable()) return@afterHookedMethod
                     val profile = profiles.forCurrentCaller() ?: return@afterHookedMethod
                     rewriteLocationContainer(result, profile)
                 })
@@ -1199,11 +1343,16 @@ class FuckLocation : BaseHookModule(
 
     private fun hookGnssReports(classLoader: ClassLoader) {
         GNSS_CLASSES
-            .mapNotNull { HookBridge.findClassIfExists(it, classLoader) }
+            .mapNotNull { findClassQuietly(it, classLoader) }
             .forEach { targetClass ->
                 if (!hookedClasses.add(targetClass)) return@forEach
 
-                listOf("reportLocation", "reportLocationBatch").forEach { methodName ->
+                listOf(
+                    "reportLocation",
+                    "reportLocationBatch",
+                    "onReportLocation",
+                    "onReportLocations"
+                ).filter { targetClass.hasDeclaredMethodInHierarchy(it) }.forEach { methodName ->
                     HookBridge.hookAllMethods(targetClass, methodName, beforeHookedMethod {
                         val profile = profiles.globalProfileIgnoringPerPackage() ?: return@beforeHookedMethod
                         args.forEachIndexed { index, arg ->
@@ -1212,20 +1361,35 @@ class FuckLocation : BaseHookModule(
                     })
                 }
 
-                HookBridge.hookAllMethods(targetClass, "reportNmea", beforeHookedMethod {
-                    val profile = profiles.globalProfileIgnoringPerPackage() ?: return@beforeHookedMethod
-                    args.forEachIndexed { index, arg ->
-                        if (arg is String) {
-                            args[index] = spoofNmea(arg, profile)
+                if (targetClass.hasDeclaredMethodInHierarchy("reportNmea")) {
+                    HookBridge.hookAllMethods(targetClass, "reportNmea", beforeHookedMethod {
+                        val profile = profiles.globalProfileIgnoringPerPackage() ?: return@beforeHookedMethod
+                        args.forEachIndexed { index, arg ->
+                            if (arg is String) {
+                                args[index] = spoofNmea(arg, profile)
+                            }
                         }
-                    }
-                })
+                    })
+                }
+
+                // Android 12-17 GnssNmeaProvider reads NMEA bytes through GnssNative.readNmea(byte[], int).
+                if (targetClass.hasDeclaredMethodInHierarchy("readNmea")) {
+                    HookBridge.hookAllMethods(targetClass, "readNmea", afterHookedMethod {
+                        if (hasThrowable()) return@afterHookedMethod
+                        val profile = profiles.globalProfileIgnoringPerPackage() ?: return@afterHookedMethod
+                        val buffer = args.getOrNull(0) as? ByteArray ?: return@afterHookedMethod
+                        val length = result as? Int ?: return@afterHookedMethod
+                        if (length > 0) {
+                            result = spoofNmeaBuffer(buffer, length, profile)
+                        }
+                    })
+                }
 
                 listOf(
                     "reportMeasurementData",
                     "reportAntennaInfo",
                     "reportNavigationMessage"
-                ).forEach { methodName ->
+                ).filter { targetClass.hasDeclaredMethodInHierarchy(it) }.forEach { methodName ->
                     HookBridge.hookAllMethods(targetClass, methodName, beforeHookedMethod {
                         if (profiles.globalProfileIgnoringPerPackage() == null) return@beforeHookedMethod
                         result = null
@@ -1275,4 +1439,47 @@ class FuckLocation : BaseHookModule(
         return null
     }
 
+}
+
+private fun findClassQuietly(className: String, classLoader: ClassLoader?): Class<*>? =
+    runCatching { HookBridge.findClass(className, classLoader) }.getOrNull()
+
+internal fun Class<*>.hasDeclaredMethodInHierarchy(methodName: String): Boolean {
+    var current: Class<*>? = this
+    while (current != null && current != Any::class.java) {
+        if (current.declaredMethods.any { it.name == methodName }) return true
+        current = current.superclass
+    }
+    return false
+}
+
+/**
+ * Finds GMS's `ILocationStatusCallback` delivery method structurally:
+ * `void <obfuscated>(Status, Location)` or `void <obfuscated>(Status, Location, ApiMetadata)`.
+ */
+internal fun Class<*>.findStatusLocationMethod(): Method? {
+    var current: Class<*>? = this
+    while (current != null && current != Any::class.java) {
+        current.declaredMethods.firstOrNull { method ->
+            !Modifier.isStatic(method.modifiers) &&
+                method.returnType == Void.TYPE &&
+                method.parameterTypes.size in 2..3 &&
+                method.parameterTypes[0].name == "com.google.android.gms.common.api.Status" &&
+                method.parameterTypes[1].name == "android.location.Location" &&
+                (method.parameterTypes.size == 2 || !method.parameterTypes[2].isPrimitive)
+        }?.let { return it }
+        current = current.superclass
+    }
+    return null
+}
+
+/**
+ * Matches Android 12-17 `ILocationListener.onLocationChanged(List<Location>, IRemoteCallback)`
+ * and similar `onLocationChanged(List)` callbacks where Java type erasure hides `Location`.
+ */
+internal fun Method.isLocationListCallbackMethod(): Boolean {
+    if (Modifier.isStatic(modifiers)) return false
+    if (name != "onLocationChanged") return false
+    if (parameterTypes.isEmpty()) return false
+    return List::class.java.isAssignableFrom(parameterTypes[0])
 }
