@@ -32,17 +32,17 @@ class HookRegistry {
     private val modules = listOf(
         SystemServerHook(),
         FuckClipboard(),
-        // Android 17 migration: keep only clipboard interception active; disable other hooks for now.
+        // Android 17 migration: low-cost hooks enabled; high-cost hooks (SIM/Bluetooth/Location/Process) remain disabled.
         // FuckSim(),
-        // FuckWifi(),
+        FuckWifi(),
         // FuckBluetooth(),
         // FuckLocation(),
-        // FuckSettingsProvider(),
-        // FuckGms(),
+        FuckSettingsProvider(),
+        FuckGms(),
         // FuckProcess(),
-        // FuckPackageList(),
-        // FuckVpnStatus(),
-        // FuckAppLocale(),
+        FuckPackageList(),
+        FuckVpnStatus(),
+        FuckAppLocale(),
         XposedActivation()
     )
 

@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.packagelist
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
@@ -86,27 +87,55 @@ class FuckPackageList : BaseHookModule(matchSystem = true) {
             return
         }
 
-        for (name in listOf("shouldFilterApplication", "shouldFilterApplicationIncludingUninstalled")) {
-            val overloads = engineClass.declaredMethods.filter { m ->
-                m.name == name &&
-                    m.parameterTypes.size == 3 &&
-                    m.parameterTypes[1] == Int::class.javaPrimitiveType &&
-                    m.parameterTypes[2] == Int::class.javaPrimitiveType &&
-                    m.parameterTypes[0].name.endsWith("PackageStateInternal")
+        // On Android 14-17, every `shouldFilterApplication*` overload (3/5/6-arg,
+        // `IncludingUninstalled`, `IncludingUninstalledNotArchived`, and `SharedUserSetting`)
+        // funnels into the most-parameterized `shouldFilterApplication(PackageStateInternal, int, ...)`
+        // leaf (7-arg on Android 16/17, 6-arg on Android 14/15). Hooking that canonical leaf
+        // covers every path in one hook without double-firing.
+        val canonicalLeaf = engineClass.declaredMethods
+            .filter { m ->
+                m.name == "shouldFilterApplication" &&
+                    m.parameterTypes.size >= 5 &&
+                    m.parameterTypes[0].name.endsWith("PackageStateInternal") &&
+                    m.parameterTypes[1] == Int::class.javaPrimitiveType
             }
-            for (method in overloads) {
-                runCatching {
-                    HookBridge.findAndHookMethod(
-                        engineClass, name,
-                        method.parameterTypes[0], Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                        beforeHookedMethod { hideTargetForCaller() }
-                    )
-                    HookLog.d(
-                        HookLog.Module.PACKAGE_LIST,
-                        "hooked internal $name(${method.parameterTypes[0].simpleName})"
-                    )
-                }.onFailure {
-                    HookLog.e(HookLog.Module.PACKAGE_LIST, "failed to hook internal $name", it)
+            .maxByOrNull { it.parameterTypes.size }
+
+        if (canonicalLeaf != null) {
+            runCatching {
+                HookBridge.hookMethod(canonicalLeaf, beforeHookedMethod { hideTargetForCaller() })
+                HookLog.d(
+                    HookLog.Module.PACKAGE_LIST,
+                    "hooked canonical ${canonicalLeaf.name}(${canonicalLeaf.parameterTypes.joinToString { it.simpleName }})"
+                )
+            }.onFailure {
+                HookLog.e(HookLog.Module.PACKAGE_LIST, "failed to hook canonical shouldFilterApplication", it)
+            }
+        } else {
+            // Fallback for older / OEM layouts without the multi-arg canonical leaf.
+            val fallbackNames = listOf(
+                "shouldFilterApplication",
+                "shouldFilterApplicationIncludingUninstalled",
+                "shouldFilterApplicationIncludingUninstalledNotArchived"
+            )
+            for (name in fallbackNames) {
+                val overloads = engineClass.declaredMethods.filter { m ->
+                    m.name == name &&
+                        m.parameterTypes.size == 3 &&
+                        m.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        m.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                        m.parameterTypes[0].name.endsWith("PackageStateInternal")
+                }
+                for (method in overloads) {
+                    runCatching {
+                        HookBridge.hookMethod(method, beforeHookedMethod { hideTargetForCaller() })
+                        HookLog.d(
+                            HookLog.Module.PACKAGE_LIST,
+                            "hooked internal $name(${method.parameterTypes[0].simpleName})"
+                        )
+                    }.onFailure {
+                        HookLog.e(HookLog.Module.PACKAGE_LIST, "failed to hook internal $name", it)
+                    }
                 }
             }
         }
@@ -471,17 +500,64 @@ class FuckPackageList : BaseHookModule(matchSystem = true) {
                 }
             }
         )
+
+        // 11. Hook getPreferredActivities (Android 17 bypasses shouldFilterApplication)
+        hookMethodIfExists(
+            pmImplClass, "getPreferredActivities",
+            List::class.java, List::class.java, String::class.java,
+            afterHookedMethod {
+                runCatching {
+                    if (isInternalCall.get() == true) return@afterHookedMethod
+                    val callingUid = Binder.getCallingUid()
+                    if (Callers.isPlatform(callingUid)) return@afterHookedMethod
+                    val config = PackageListConfig.enabled.currentOrNull() ?: return@afterHookedMethod
+
+                    @Suppress("UNCHECKED_CAST")
+                    val outFilters = args.getOrNull(0) as? MutableList<Any?> ?: return@afterHookedMethod
+                    @Suppress("UNCHECKED_CAST")
+                    val outActivities = args.getOrNull(1) as? MutableList<Any?> ?: return@afterHookedMethod
+                    val callingPackages = getPackagesForUid(this.thisObject, callingUid)
+
+                    val size = minOf(outFilters.size, outActivities.size)
+                    var removed = 0
+                    for (i in size - 1 downTo 0) {
+                        val component = outActivities[i] as? ComponentName ?: continue
+                        if (!config.shouldKeepForPackages(callingUid, callingPackages, component.packageName)) {
+                            outFilters.removeAt(i)
+                            outActivities.removeAt(i)
+                            removed++
+                        }
+                    }
+                    if (removed > 0) {
+                        HookLog.d(
+                            HookLog.Module.PACKAGE_LIST,
+                            "getPreferredActivities: filtered $removed item(s) for caller ${callingPackages.firstOrNull() ?: callingUid}"
+                        )
+                        if (result is Int) {
+                            result = outActivities.size
+                        }
+                    }
+                }.onFailure {
+                    HookLog.e(HookLog.Module.PACKAGE_LIST, "getPreferredActivities hook failed", it)
+                }
+            }
+        )
     }
 
     private fun getPackagesForUid(pmObject: Any?, uid: Int): Set<String> {
         if (pmObject == null || uid <= 0) return emptySet()
         return withInternalCall {
-            runCatching {
-                (HookBridge.callMethod(pmObject, "getPackagesForUid", uid) as? Array<*>)
-                    ?.mapNotNull { it as? String }
-                    ?.toSet()
-                    ?: emptySet()
-            }.getOrDefault(emptySet())
+            val token = Binder.clearCallingIdentity()
+            try {
+                runCatching {
+                    (HookBridge.callMethod(pmObject, "getPackagesForUid", uid) as? Array<*>)
+                        ?.mapNotNull { it as? String }
+                        ?.toSet()
+                        ?: emptySet()
+                }.getOrDefault(emptySet())
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
         }
     }
 
@@ -512,8 +588,8 @@ class FuckPackageList : BaseHookModule(matchSystem = true) {
             }
             if (filteredCount > 0) {
                 HookLog.d(HookLog.Module.PACKAGE_LIST, "$methodName: filtered $filteredCount package(s) for caller ${callingPackages.firstOrNull() ?: callingUid}")
+                param.result = HookBridge.newInstance(parceledListSlice.javaClass, filtered)
             }
-            param.result = HookBridge.newInstance(parceledListSlice.javaClass, filtered)
         }.onFailure {
             HookLog.e(HookLog.Module.PACKAGE_LIST, "$methodName hook failed", it)
         }

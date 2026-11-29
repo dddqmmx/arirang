@@ -67,6 +67,9 @@ object ArirangClient {
     /** bindService 连接超时时间（兜底防死锁） */
     private const val BIND_TIMEOUT_MS = 3000L
 
+    /** 绑定失败后的冷却时间，避免 Direct Boot 期间每 300ms 反复轰炸 ActivityManager。 */
+    private const val BIND_FAIL_COOLDOWN_MS = 5_000L
+
     /** 仅后台刷新线程允许等待连接；hook 热路径从不等待 bind。 */
     private const val BIND_WAIT_MS = 300L
 
@@ -138,6 +141,10 @@ object ArirangClient {
     private val configCache = ConcurrentHashMap<String, CachedConfig>()
 
     private val bindGeneration = AtomicLong(0L)
+    private val reconnectScheduled = AtomicBoolean(false)
+
+    @Volatile
+    private var lastBindFailedAt: Long = 0L
 
     private class BindingAttempt(
         val generation: Long,
@@ -195,6 +202,8 @@ object ArirangClient {
                 try {
                     val connectedService = IArirangService.Stub.asInterface(service)
                     sService = connectedService
+                    lastBindFailedAt = 0L
+                    reconnectScheduled.set(false)
                     connectionListeners.forEach { listener ->
                         runCatching { listener.onServiceConnected() }
                             .onFailure {
@@ -259,12 +268,18 @@ object ArirangClient {
     }
 
     private fun scheduleReconnect(context: Context, currentUser: Boolean) {
+        if (!reconnectScheduled.compareAndSet(false, true)) return
         handler.postDelayed({
+            reconnectScheduled.set(false)
             if (sService == null && activeBinding == null) {
                 HookLog.i(HookLog.Module.NOTIFY, "Triggering auto-reconnect...")
-                if (currentUser) ensureBoundCurrentUser(context) else ensureBound(context)
+                if (currentUser) {
+                    ensureBoundCurrentUser(context, ignoreCooldown = true)
+                } else {
+                    ensureBound(context, ignoreCooldown = true)
+                }
             }
-        }, 5_000L)
+        }, BIND_FAIL_COOLDOWN_MS)
     }
 
     /**
@@ -522,8 +537,8 @@ object ArirangClient {
     /**
      * 确保已发起 bind 操作
      */
-    private fun ensureBound(ctx: Context) {
-        val attempt = beginBinding(ctx, currentUser = false) ?: return
+    private fun ensureBound(ctx: Context, ignoreCooldown: Boolean = false) {
+        val attempt = beginBinding(ctx, currentUser = false, ignoreCooldown = ignoreCooldown) ?: return
 
         // 在 system_server 中强制将包设置为“已启动”状态
         // 这样可以绕过系统对未启动 App 的 Intent 过滤
@@ -571,8 +586,8 @@ object ArirangClient {
         }
     }
 
-    private fun ensureBoundCurrentUser(ctx: Context) {
-        val attempt = beginBinding(ctx, currentUser = true) ?: return
+    private fun ensureBoundCurrentUser(ctx: Context, ignoreCooldown: Boolean = false) {
+        val attempt = beginBinding(ctx, currentUser = true, ignoreCooldown = ignoreCooldown) ?: return
 
         val intent = Intent().apply {
             component = ComponentName(TARGET_PKG, ArirangService::class.java.name)
@@ -603,9 +618,19 @@ object ArirangClient {
         }
     }
 
-    private fun beginBinding(ctx: Context, currentUser: Boolean): BindingAttempt? {
+    private fun beginBinding(
+        ctx: Context,
+        currentUser: Boolean,
+        ignoreCooldown: Boolean = false
+    ): BindingAttempt? {
         synchronized(LOCK) {
             if (sBinding || sService != null || activeBinding != null) return null
+            val failedAt = lastBindFailedAt
+            if (!ignoreCooldown && failedAt != 0L &&
+                SystemClock.uptimeMillis() - failedAt < BIND_FAIL_COOLDOWN_MS
+            ) {
+                return null
+            }
             val attempt = BindingAttempt(bindGeneration.incrementAndGet(), ctx, currentUser)
             attempt.connection = createConnection(attempt)
             activeBinding = attempt
@@ -642,6 +667,7 @@ object ArirangClient {
             if (activeBinding !== attempt) return
             activeBinding = null
             sBinding = false
+            lastBindFailedAt = SystemClock.uptimeMillis()
             bindGeneration.incrementAndGet()
             attempt.latch.countDown()
             true

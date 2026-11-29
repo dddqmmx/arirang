@@ -3,14 +3,17 @@ package asia.nana7mi.arirang.hook.gms
 import android.os.Parcel
 import android.os.Parcelable
 
-internal fun Parcel.interfaceTokenOrNull(): String? {
+internal fun Parcel.matchesInterfaceToken(expected: String): Boolean {
     val oldPosition = dataPosition()
-    return runCatching {
+    return try {
         setDataPosition(0)
-        readString()
-    }.also {
+        enforceInterface(expected)
+        true
+    } catch (_: Throwable) {
+        false
+    } finally {
         setDataPosition(oldPosition)
-    }.getOrNull()
+    }
 }
 
 internal fun Parcel.replaceWithStringResult(value: String) {
@@ -18,16 +21,20 @@ internal fun Parcel.replaceWithStringResult(value: String) {
     setDataPosition(0)
     writeNoException()
     writeString(value)
-    setDataPosition(0)
 }
 
-internal fun <T> Parcel.readParcelableAfterInterfaceToken(creator: Parcelable.Creator<T>): T? {
+internal fun <T> Parcel.readParcelableAfterInterfaceToken(
+    expectedInterface: String,
+    creator: Parcelable.Creator<T>
+): T? {
     val oldPosition = dataPosition()
     return try {
         setDataPosition(0)
-        readString()
+        enforceInterface(expectedInterface)
         val present = readInt()
         if (present != 0) creator.createFromParcel(this) else null
+    } catch (_: Throwable) {
+        null
     } finally {
         setDataPosition(oldPosition)
     }

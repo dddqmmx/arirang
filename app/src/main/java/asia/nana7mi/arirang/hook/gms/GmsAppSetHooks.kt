@@ -37,14 +37,16 @@ internal class GmsAppSetHooks(
                     if (code != APP_SET_CALLBACK_TRANSACTION) return
 
                     val data = param.args.getOrNull(1) as? Parcel ?: return
-                    if (data.interfaceTokenOrNull() != APP_SET_CALLBACK_DESCRIPTOR) return
+                    if (!data.matchesInterfaceToken(APP_SET_CALLBACK_DESCRIPTOR)) return
 
                     val appSetId = currentConfig().appSetId.takeIf { it.isNotBlank() } ?: return
                     HookLog.i(HookLog.Module.GMS, "App Set ID callback matched in GMS")
                     val replacement = Parcel.obtain()
                     try {
-                        val status = data.readParcelableAfterInterfaceToken(Status.CREATOR)
-                            ?: Status.RESULT_SUCCESS
+                        val status = data.readParcelableAfterInterfaceToken(
+                            APP_SET_CALLBACK_DESCRIPTOR,
+                            Status.CREATOR
+                        ) ?: Status.RESULT_SUCCESS
                         replacement.writeInterfaceToken(APP_SET_CALLBACK_DESCRIPTOR)
                         replacement.writeParcelableCompat(status, 0)
                         replacement.writeParcelableCompat(AppSetIdResult(appSetId, 1), 0)

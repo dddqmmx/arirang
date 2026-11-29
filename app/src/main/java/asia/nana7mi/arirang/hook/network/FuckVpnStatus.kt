@@ -30,7 +30,10 @@ import asia.nana7mi.arirang.hook.caller.Callers
  * third-party app, which the project's design constraint forbids.
  */
 private const val CONNECTIVITY_SERVICE_NAME = "connectivity"
-private const val CONNECTIVITY_SERVICE_CLASS = "com.android.server.ConnectivityService"
+private val CONNECTIVITY_SERVICE_CLASSES = listOf(
+    "android.net.connectivity.com.android.server.ConnectivityService",
+    "com.android.server.ConnectivityService"
+)
 
 class FuckVpnStatus : BaseHookModule(matchSystem = true) {
 
@@ -42,7 +45,8 @@ class FuckVpnStatus : BaseHookModule(matchSystem = true) {
         // The class can also be reachable before the service is published. This is the
         // fallback path: when the lookup succeeds it installs first, and the binder path below
         // then finds the hooks already in place and does nothing.
-        HookBridge.findClassIfExists(CONNECTIVITY_SERVICE_CLASS, param.classLoader)
+        CONNECTIVITY_SERVICE_CLASSES
+            .firstNotNullOfOrNull { HookBridge.findClassIfExists(it, param.classLoader) }
             ?.let(::installConnectivityHooks)
     }
 

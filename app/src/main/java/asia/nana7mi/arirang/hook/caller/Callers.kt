@@ -109,12 +109,17 @@ internal object Callers {
         packagesByUid[uid]?.let { return it }
 
         val resolved = runCatching {
-            ArirangClient.getSystemContext()
-                ?.packageManager
-                ?.getPackagesForUid(uid)
-                ?.filterNotNull()
-                ?.sorted()
-                .orEmpty()
+            val token = Binder.clearCallingIdentity()
+            try {
+                ArirangClient.getSystemContext()
+                    ?.packageManager
+                    ?.getPackagesForUid(uid)
+                    ?.filterNotNull()
+                    ?.sorted()
+                    .orEmpty()
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
         }.getOrDefault(emptyList())
 
         // Only memoise once a system context exists: before that an empty result
@@ -141,15 +146,20 @@ internal object Callers {
         singlePackageByUid[uid]?.let { return it.orElse(null) }
 
         val resolved = runCatching {
-            ArirangClient.getSystemContext()
-                ?.packageManager
-                ?.getPackagesForUid(uid)
-                ?.asSequence()
-                ?.filter { it.isLikelyPackageName() }
-                ?.distinct()
-                ?.sorted()
-                ?.toList()
-                ?.singleOrNull()
+            val token = Binder.clearCallingIdentity()
+            try {
+                ArirangClient.getSystemContext()
+                    ?.packageManager
+                    ?.getPackagesForUid(uid)
+                    ?.asSequence()
+                    ?.filter { it.isLikelyPackageName() }
+                    ?.distinct()
+                    ?.sorted()
+                    ?.toList()
+                    ?.singleOrNull()
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
         }.getOrNull()
 
         // Only cache once a system context exists; before that a null means "too

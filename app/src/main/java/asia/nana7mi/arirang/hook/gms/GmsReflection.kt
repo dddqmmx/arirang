@@ -3,6 +3,7 @@ package asia.nana7mi.arirang.hook.gms
 import android.os.Binder
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 internal fun Class<*>.findOnTransactClass(): Class<*>? {
     var current: Class<*>? = this
@@ -43,16 +44,36 @@ internal fun Class<*>.newAppSetInfoParcel(appSetId: String): Any {
 internal fun Class<*>.successStatus(): Any {
     runCatching {
         val field = getField("RESULT_SUCCESS")
-        return field.get(null) ?: error("Status.RESULT_SUCCESS is null on $name")
+        field.get(null)?.let { return it }
     }
-    declaredConstructors.firstOrNull { constructor ->
-        val params = constructor.parameterTypes
-        params.size == 1 && params[0] == Int::class.javaPrimitiveType
-    }?.let { constructor ->
-        constructor.isAccessible = true
-        return constructor.newInstance(0)
-    }
-    error("Status.RESULT_SUCCESS or Status(int) not found on $name")
+    // Modern obfuscated GMS renames Status.RESULT_SUCCESS (e.g. Status.a / Status.b).
+    declaredFields
+        .filter { Modifier.isStatic(it.modifiers) && it.type == this }
+        .forEach { field ->
+            runCatching {
+                field.isAccessible = true
+                val candidate = field.get(null) ?: return@runCatching
+                val text = candidate.toString()
+                if (text.contains("SUCCESS") && !text.contains("CANCELED")) {
+                    return candidate
+                }
+            }
+        }
+    declaredConstructors
+        .sortedBy { it.parameterTypes.size }
+        .firstOrNull { constructor ->
+            val params = constructor.parameterTypes
+            params.isNotEmpty() &&
+                params[0] == Int::class.javaPrimitiveType &&
+                params.drop(1).all { !it.isPrimitive }
+        }?.let { constructor ->
+            constructor.isAccessible = true
+            val args = Array<Any?>(constructor.parameterTypes.size) { index ->
+                if (index == 0) 0 else null
+            }
+            return constructor.newInstance(*args)
+        }
+    error("Status.RESULT_SUCCESS or Status(int, ...) not found on $name")
 }
 
 internal fun logClassHierarchyMethods(label: String, ownerClass: Class<*>) {

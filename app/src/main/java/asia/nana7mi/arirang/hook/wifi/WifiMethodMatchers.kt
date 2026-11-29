@@ -27,7 +27,8 @@ internal fun Method.returnsScanResults(): Boolean {
 
 private fun Method.returnsParceledListSlice(): Boolean {
     return returnType.name == "com.android.modules.utils.ParceledListSlice" ||
-        returnType.name == "android.content.pm.ParceledListSlice"
+        returnType.name == "android.content.pm.ParceledListSlice" ||
+        returnType.name.endsWith(".ParceledListSlice")
 }
 
 internal fun Method.returnsList(): Boolean {
