@@ -35,6 +35,9 @@ arirang_status_resolve_app_dir() {
     local config_path app_dir files_dir config_dir app_uid
     ARIRANG_STATUS_APP_DIR=""
     ARIRANG_STATUS_APP_UID=""
+    if [ -z "${ARIRANG_CONFIG_PATH:-}" ] && command -v resolve_config_path >/dev/null 2>&1; then
+        resolve_config_path || :
+    fi
     config_path="${ARIRANG_CONFIG_PATH:-}"
     [ -n "$config_path" ] || return 1
     config_dir=${config_path%/*}
@@ -53,6 +56,8 @@ arirang_status_resolve_app_dir() {
 
 arirang_status_prepare_spool() {
     local producer dir
+    local IFS="${ARIRANG_WORD_IFS:- 	
+}"
     if [ -L "$ARIRANG_STATUS_SPOOL" ] ||
         { [ -e "$ARIRANG_STATUS_SPOOL" ] && [ ! -d "$ARIRANG_STATUS_SPOOL" ]; }; then
         arirang_log e "arirang_post_fs_data" "unsafe status spool path"
@@ -261,7 +266,10 @@ arirang_status_place() {
         rm -f "$temporary"
         return 1
     }
-    [ -z "$owner" ] || chown "$owner" "$temporary" 2>/dev/null || :
+    if [ -n "$owner" ]; then
+        chown "$owner" "$temporary" 2>/dev/null || :
+        restorecon "$temporary" 2>/dev/null || :
+    fi
     mv -f "$temporary" "$target" || {
         rm -f "$temporary"
         return 1
@@ -286,8 +294,8 @@ arirang_status_publish() {
         arirang_log w "arirang_post_fs_data" "could not write the $producer spool status"
 
     if arirang_status_prepare_app_dir; then
-        arirang_status_place "$ARIRANG_STATUS_APP_DIR" "$file" "$ARIRANG_STATUS_APP_UID" \
-            "$body" ||
+        arirang_status_place "$ARIRANG_STATUS_APP_DIR" "$file" \
+            "$ARIRANG_STATUS_APP_UID:$ARIRANG_STATUS_APP_UID" "$body" ||
             arirang_log w "arirang_post_fs_data" "could not write $file into the app directory"
     fi
 
@@ -317,6 +325,8 @@ arirang_status_app_file_for() {
 # shell implements the same way.
 arirang_status_relay() {
     local producer spool_file target temporary
+    local IFS="${ARIRANG_WORD_IFS:- 	
+}"
     # Re-resolved rather than taken from the caller: the relay runs from the
     # service worker, which may see a different (post-unlock) path than
     # post-fs-data did.
@@ -328,8 +338,9 @@ arirang_status_relay() {
         temporary="$target.relay.$$"
         [ -f "$spool_file" ] && [ ! -L "$spool_file" ] || continue
         cp "$spool_file" "$temporary" 2>/dev/null || continue
-        chown "$ARIRANG_STATUS_APP_UID" "$temporary" 2>/dev/null || :
+        chown "$ARIRANG_STATUS_APP_UID:$ARIRANG_STATUS_APP_UID" "$temporary" 2>/dev/null || :
         chmod 0644 "$temporary" 2>/dev/null || :
+        restorecon "$temporary" 2>/dev/null || :
         mv -f "$temporary" "$target" || rm -f "$temporary"
     done
     return 0

@@ -222,9 +222,11 @@ arirang_find_unique_hal() {
     local IFS="$ARIRANG_WORD_IFS"
     for hal_name in \
         "android.hardware.drm@1.4-service.widevine" \
+        "android.hardware.drm-service.widevine" \
         "android.hardware.drm@1.3-service.widevine" \
         "vendor.drm-widevine-hal-1-4" \
-        "android.hardware.drm@1.4-service.clearkey"; do
+        "android.hardware.drm@1.4-service.clearkey" \
+        "android.hardware.drm-service.clearkey"; do
         arirang_validate_trusted_tool "$PIDOF" >/dev/null || return 1
         raw_pids=$("$PIDOF" "$hal_name" 2>/dev/null) || raw_pids=""
         valid_pid=""
@@ -330,11 +332,8 @@ arirang_worker_main() {
     HAL_PID=""
     HAL_NAME=""
     HAL_START=""
-    {
-        IFS=$(printf '\036')
-        # shellcheck disable=SC2162
-        read -r HAL_PID HAL_NAME HAL_START _ || true
-    } <<ARIRANG_HAL_EOF
+    # shellcheck disable=SC2162
+    IFS=$(printf '\036') read -r HAL_PID HAL_NAME HAL_START _ <<ARIRANG_HAL_EOF || true
 $HAL_RESULT
 ARIRANG_HAL_EOF
     if [ -z "$HAL_PID" ] || [ -z "$HAL_NAME" ] || [ -z "$HAL_START" ]; then
@@ -377,20 +376,33 @@ ARIRANG_HAL_EOF
 
     log -p i -t "$LOG_TAG" "injector exit=$INJECTOR_EXIT"
 
-    # Report the injection outcome, then drain once more so the DRM hook's own
-    # document (written by the freshly injected HAL) reaches the app.
+    # Report the injection outcome, then wait briefly for late-starting boot
+    # producers (the freshly injected DRM HAL worker and com.android.phone) so
+    # their spool documents are relayed into the app directory before exiting.
     arirang_status_begin
     if [ "$INJECTOR_EXIT" -eq 0 ]; then
         arirang_status_add unique_identifier drm_stage ok "injected"
     else
         arirang_status_add unique_identifier drm_stage failed "injector-$INJECTOR_EXIT"
     fi
-    sleep 2
-    arirang_status_relay
     arirang_status_publish service shell-service.json disk none || :
+    i=0
+    while [ "$i" -lt 15 ]; do
+        arirang_status_relay
+        if [ -n "$ARIRANG_STATUS_APP_DIR" ] &&
+            [ -f "$ARIRANG_STATUS_APP_DIR/native-system_server.json" ] &&
+            [ -f "$ARIRANG_STATUS_APP_DIR/native-phone.json" ] &&
+            [ -f "$ARIRANG_STATUS_APP_DIR/drm-hook.json" ]; then
+            break
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    arirang_status_relay
 
     # Explicit cleanup: some Android shells do not reliably run EXIT traps for
     # background subshells after a successful inject.
+    rm -f "$INJECTOR_LOG" 2>/dev/null || :
     rmdir "$SERVICE_LOCK" 2>/dev/null || :
     SERVICE_LOCK_HELD=false
     rm -f "$WORKER_PID_FILE" 2>/dev/null || :
@@ -427,18 +439,20 @@ if [ -z "$BIND_TARGET" ]; then
 fi
 
 # If the hook is already mapped into the live Widevine HAL, skip re-injection.
-raw_check=$("$PIDOF" "android.hardware.drm@1.4-service.widevine" 2>/dev/null) || raw_check=""
-if [ -n "$raw_check" ]; then
-    already=0
+already=0
+for hal_check in \
+    "android.hardware.drm@1.4-service.widevine" \
+    "android.hardware.drm-service.widevine"; do
+    raw_check=$("$PIDOF" "$hal_check" 2>/dev/null) || raw_check=""
     for pid in $raw_check; do
         if arirang_pid_maps_path "$pid" "$BIND_TARGET"; then
             already=1
         fi
     done
-    if [ "$already" -eq 1 ]; then
-        log -p i -t "$LOG_TAG" "hook already mapped in Widevine HAL; nothing to do"
-        exit 0
-    fi
+done
+if [ "$already" -eq 1 ]; then
+    log -p i -t "$LOG_TAG" "hook already mapped in Widevine HAL; nothing to do"
+    exit 0
 fi
 
 if ! arirang_acquire_service_lock; then

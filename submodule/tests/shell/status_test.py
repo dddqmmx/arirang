@@ -81,6 +81,48 @@ printf 'rejected'
 ''')
         self.assertEqual(output, 'rejected')
 
+    def test_relay_resolves_config_path_when_initially_empty(self):
+        output = self.run_shell('''
+RESOLVED_PATH="$ARIRANG_CONFIG_PATH"
+ARIRANG_CONFIG_PATH=""
+resolve_config_path() { ARIRANG_CONFIG_PATH="$RESOLVED_PATH"; return 0; }
+mkdir -p "$ARIRANG_STATUS_SPOOL/drm"
+printf '{"schema":1,"layer":"drm","producer":"drm"}' > "$ARIRANG_STATUS_SPOOL/drm/status.json"
+arirang_status_relay
+cat "$ARIRANG_STATUS_APP_DIR/drm-hook.json"
+printf '\\n'
+cat "$TASK_DIRECTORY/owners"
+''')
+        lines = output.splitlines()
+        self.assertEqual(json.loads(lines[0])['layer'], 'drm')
+        self.assertTrue(any(line.startswith('10001:10001 ') and 'drm-hook.json.relay.' in line for line in lines[1:]))
+
+    def test_relay_succeeds_even_with_custom_caller_ifs(self):
+        output = self.run_shell('''
+mkdir -p "$ARIRANG_STATUS_SPOOL/phone" "$ARIRANG_STATUS_SPOOL/drm"
+printf '{"schema":1,"layer":"native","producer":"system_server"}' > "$ARIRANG_STATUS_SPOOL/system_server/status.json"
+printf '{"schema":1,"layer":"native","producer":"phone"}' > "$ARIRANG_STATUS_SPOOL/phone/status.json"
+printf '{"schema":1,"layer":"drm","producer":"drm"}' > "$ARIRANG_STATUS_SPOOL/drm/status.json"
+IFS=$(printf '\\036')
+arirang_status_relay
+ls "$ARIRANG_STATUS_APP_DIR" | sort
+''')
+        self.assertEqual(
+            output.splitlines(),
+            ['drm-hook.json', 'native-phone.json', 'native-system_server.json'],
+        )
+
+    def test_sepolicy_rule_has_no_backslash_line_continuations(self):
+        sepolicy = (ROOT / 'module/sepolicy.rule').read_text(encoding='utf-8')
+        for lineno, line in enumerate(sepolicy.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            self.assertFalse(
+                stripped.endswith('\\'),
+                f'sepolicy.rule:{lineno} uses backslash continuation unsupported by ksud',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

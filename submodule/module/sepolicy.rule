@@ -71,10 +71,10 @@ allow radio         arirang_status_file file { create read write open getattr re
 # script owns root:mediadrm 0770 -- so DAC already allows the HAL, and these
 # rules are the SELinux half. `create` needs add_name+write on the directory,
 # not just search.
-allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
-    arirang_status_file dir  { search getattr write add_name remove_name }
-allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } \
-    arirang_status_file file { create write open getattr rename unlink setattr }
+# Note: keep each rule on a single line — ksud sepolicy does not support
+# backslash line continuations and silently skips split statements.
+allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } arirang_status_file dir { search getattr open read write add_name remove_name }
+allow { hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } arirang_status_file file { create read write open getattr rename unlink setattr }
 
 # Root builds the spool, relays out of it, and writes the app's status
 # directory. Root is mlstrustedsubject, so the app-data level is not a problem
@@ -89,5 +89,5 @@ allow { su init ksu } app_data_file file { create read write open getattr unlink
 # traversal on both so a missing rule cannot silently disable the channel.
 allow { system_server radio } tmpfs dir  { search getattr }
 allow { system_server radio } tmpfs file { read open getattr }
-allow { system_server radio } device dir  { search getattr }
+allow { system_server radio hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } device dir  { search getattr }
 allow { system_server radio } device file { read open getattr }

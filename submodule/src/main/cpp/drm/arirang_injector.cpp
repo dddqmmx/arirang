@@ -159,6 +159,20 @@ const MapEntry *find_first_executable(const std::vector<MapEntry> &maps,
     return nullptr;
 }
 
+const char *map_path_basename(const std::string &path) {
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1;
+}
+
+bool is_private_rw(const MapEntry &e, size_t min_size) {
+    return e.perms[0] == 'r' && e.perms[1] == 'w' && e.perms[3] == 'p' &&
+           e.end > e.start && (e.end - e.start) >= min_size;
+}
+
+bool is_stack_mapping(const std::string &path) {
+    return path == "[stack]" || path.find("stack_and_tls") != std::string::npos;
+}
+
 // Returns 0 on failure (never a valid resolved symbol address). Only reads
 // local process info and the target's /proc/<pid>/maps; does not touch
 // target registers or memory, so it is safe to call without any ptrace
@@ -190,10 +204,11 @@ uintptr_t resolve_dlopen_in_target(pid_t pid) {
 
     const MapEntry *remote = nullptr;
     // Prefer the same mapped object that supplied our local dlopen. On Android
-    // this is normally linker64 or the runtime APEX linker. If basename lookup
-    // fails due to path differences, fall back to known linker paths.
+    // this is normally libdl.so or the runtime APEX linker. Compare exact
+    // basenames so similarly named libraries (e.g. libdl_android.so) cannot
+    // shadow the target. If that lookup fails, fall back to known linker paths.
     for (const auto &e : maps) {
-        if (e.path.find(basename) != std::string::npos) {
+        if (!e.path.empty() && std::strcmp(map_path_basename(e.path), basename) == 0) {
             if (!remote || e.start < remote->start) {
                 remote = &e;
             }
@@ -228,20 +243,24 @@ const MapEntry *find_rw_scratch(const std::vector<MapEntry> &maps, size_t path_l
     const size_t floor = path_len + 0x100;
     const size_t fallback_floor = floor > 4096 ? floor : 4096;
 
-    // Reuse existing writable memory instead of making a remote mmap call.
-    // That keeps the remote call setup to a single dlopen invocation and avoids
-    // needing to resolve two libc/linker symbols in the target.
+    // Reuse existing private writable memory instead of making a remote mmap
+    // call. Prefer Scudo primary regions (Android 11-17) or libc_malloc.
     for (const auto &e : maps) {
-        if (e.perms[0] == 'r' && e.perms[1] == 'w' &&
-            e.path.find("[anon:libc_malloc]") != std::string::npos &&
-            (e.end - e.start) >= floor) {
+        if (!is_private_rw(e, floor)) continue;
+        if (e.path.find("[anon:scudo:primary]") != std::string::npos ||
+            e.path.find("[anon:libc_malloc]") != std::string::npos) {
             return &e;
         }
     }
-    // Fallback: any sufficiently large rw anonymous region.
+    // Fallback 1: any sufficiently large unnamed private anonymous rw-p region.
     for (const auto &e : maps) {
-        if (e.perms[0] == 'r' && e.perms[1] == 'w' &&
-            (e.end - e.start) >= fallback_floor) {
+        if (is_private_rw(e, fallback_floor) && e.path.empty()) {
+            return &e;
+        }
+    }
+    // Fallback 2: any private rw-p region that is not a thread stack/TLS map.
+    for (const auto &e : maps) {
+        if (is_private_rw(e, fallback_floor) && !is_stack_mapping(e.path)) {
             return &e;
         }
     }
@@ -423,6 +442,9 @@ int do_inject(pid_t pid, const char *so_path, const long long *expected_start_ti
     regs.regs[2] = 0;
     regs.regs[30] = 0;                 // LR=0 -> SIGSEGV when call returns
     regs.pc = dlopen_addr;
+    // Clear AArch64 PSTATE.BTYPE (bits 10..11) so entering dlopen cannot trap
+    // on BTI if the tracee was stopped right after an indirect branch.
+    regs.pstate &= ~(static_cast<uint64_t>(0x3) << 10);
     // Realign SP to 16 bytes (AArch64 ABI requirement).
     regs.sp &= ~static_cast<uint64_t>(0xF);
 
