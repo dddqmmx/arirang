@@ -1,16 +1,86 @@
 package asia.nana7mi.arirang.hook.bluetooth
 
 import android.bluetooth.BluetoothDevice
+import android.content.AttributionSource
+import android.os.Binder
+import android.os.Process
+import asia.nana7mi.arirang.hook.caller.Callers
+import asia.nana7mi.arirang.hook.util.macToBytes
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
-import asia.nana7mi.arirang.hook.util.macToBytes
 import java.util.Collections
 import java.util.WeakHashMap
 
 internal class BluetoothAdapterHooks {
     private val hookedClasses = Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>())
 
-    fun hookAdapterService(classLoader: ClassLoader): Boolean {
+    /**
+     * Primary Android 15-17 Binder boundary: `AdapterServiceBinder` only serves external IPC
+     * callers (passing their [AttributionSource]), so hooking here leaves the Bluetooth stack's
+     * internal pairing/audio bookkeeping untouched and lets Settings/SystemUI keep real views.
+     */
+    fun hookAdapterServiceBinder(classLoader: ClassLoader): Boolean {
+        val binderClass = HookBridge.findClassIfExists(
+            ADAPTER_SERVICE_BINDER_CLASS,
+            classLoader
+        ) ?: return false
+
+        if (!hookedClasses.add(binderClass)) return true
+
+        var hooked = 0
+        binderClass.declaredMethods.forEach { method ->
+            when {
+                method.name == "getBondedDevices" && method.returnsBluetoothDeviceCollection() -> {
+                    HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterServiceBinder.getBondedDevices()")
+                    HookBridge.hookMethod(method, BluetoothConfig.connectedDevices.after(
+                        where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
+                    ) { config ->
+                        val devices = if (config.hideConnectedDevices) {
+                            emptyList()
+                        } else {
+                            createFakeBluetoothDevices(config.connectedDevices) ?: return@after
+                        }
+                        method.coerceBluetoothDevices(devices)?.let {
+                            result = it
+                            HookLog.d(
+                                HookLog.Module.BLUETOOTH,
+                                "spoof AdapterServiceBinder.getBondedDevices() -> ${devices.size} device(s)"
+                            )
+                        }
+                    })
+                    hooked++
+                }
+
+                (method.name == "getRemoteName" || method.name == "getRemoteAlias") &&
+                    method.returnType == String::class.java &&
+                    method.parameterTypes.isNotEmpty() &&
+                    BluetoothDevice::class.java.isAssignableFrom(method.parameterTypes[0]) -> {
+                    HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterServiceBinder.${method.name}()")
+                    HookBridge.hookMethod(method, BluetoothConfig.connectedDeviceNames.after(
+                        where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
+                    ) { config ->
+                        val device = args[0] as? BluetoothDevice ?: return@after
+                        val address = runCatching { device.address }.getOrNull() ?: return@after
+                        val spoofed = config.connectedDevices.firstOrNull {
+                            it.address.equals(address, ignoreCase = true)
+                        } ?: return@after
+                        result = spoofed.name
+                        HookLog.d(
+                            HookLog.Module.BLUETOOTH,
+                            "spoof AdapterServiceBinder.${method.name}($address) -> ${spoofed.name}"
+                        )
+                    })
+                    hooked++
+                }
+            }
+        }
+        return hooked > 0
+    }
+
+    fun hookAdapterService(
+        classLoader: ClassLoader,
+        binderBoundaryHooked: Boolean = false
+    ): Boolean {
         val serviceClass = HookBridge.findClassIfExists(
             ADAPTER_SERVICE_CLASS,
             classLoader
@@ -35,26 +105,26 @@ internal class BluetoothAdapterHooks {
                     })
                 }
 
-                method.name == "getBondedDevices" &&
-                    method.returnsListOfBluetoothDevice() -> {
+                !binderBoundaryHooked &&
+                    method.name == "getBondedDevices" &&
+                    method.returnsBluetoothDeviceCollection() -> {
                     HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterService.getBondedDevices()")
                     HookBridge.hookMethod(method, BluetoothConfig.connectedDevices.after { config ->
                         val devices = if (config.hideConnectedDevices) {
                             emptyList()
                         } else {
-                            if (!containsBluetoothDevices(result)) return@after
                             createFakeBluetoothDevices(config.connectedDevices) ?: return@after
                         }
                         method.coerceBluetoothDevices(devices)?.let { result = it }
                     })
                 }
 
-                method.name == "getRemoteName" &&
+                !binderBoundaryHooked &&
+                    method.name == "getRemoteName" &&
                     method.parameterTypes.size == 1 &&
                     BluetoothDevice::class.java.isAssignableFrom(method.parameterTypes[0]) -> {
                     HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterService.getRemoteName()")
                     HookBridge.hookMethod(method, BluetoothConfig.connectedDeviceNames.after { config ->
-                        if (result == null) return@after
                         val device = args[0] as? BluetoothDevice ?: return@after
                         val address = runCatching { device.address }.getOrNull() ?: return@after
                         val spoofed = config.connectedDevices.firstOrNull {
@@ -68,12 +138,12 @@ internal class BluetoothAdapterHooks {
         return true
     }
 
-    fun hookAdapterProperties(classLoader: ClassLoader): Boolean {
+    fun hookAdapterProperties(
+        classLoader: ClassLoader,
+        binderBoundaryHooked: Boolean = false
+    ): Boolean {
         val propertiesClass = HookBridge.findClassIfExists(
             ADAPTER_PROPERTIES_CLASS,
-            classLoader
-        ) ?: HookBridge.findClassIfExists(
-            "com.android.bluetooth.btservice.AdapterProperties",
             classLoader
         ) ?: run {
             HookLog.w(HookLog.Module.BLUETOOTH, "Class not found: $ADAPTER_PROPERTIES_CLASS")
@@ -108,7 +178,10 @@ internal class BluetoothAdapterHooks {
                     })
                 }
 
-                method.name == "getBondedDevices" && method.returnsBluetoothDeviceCollection() -> {
+                !binderBoundaryHooked &&
+                    method.name == "getBondedDevices" &&
+                    method.returnsBluetoothDeviceCollection() -> {
+                    HookLog.i(HookLog.Module.BLUETOOTH, "Hooking ${propertiesClass.name}.getBondedDevices()")
                     HookBridge.hookMethod(method, BluetoothConfig.connectedDevices.after { config ->
                         val devices = if (config.hideConnectedDevices) {
                             emptyList()
@@ -128,15 +201,27 @@ internal class BluetoothAdapterHooks {
         if (devices.any { it == null }) return null
         return devices.filterNotNull()
     }
+}
 
-    private fun containsBluetoothDevices(value: Any?): Boolean {
-        return when {
-            value == null -> false
-            value.javaClass.isArray -> java.lang.reflect.Array.getLength(value) > 0
-            value is Collection<*> -> value.isNotEmpty()
-            else -> false
-        }
-    }
+private val EXEMPT_BLUETOOTH_CALLER_PACKAGES = setOf(
+    "com.android.settings",
+    "com.android.systemui",
+    "com.android.shell",
+    "com.android.bluetooth",
+    "com.google.android.bluetooth",
+)
 
+internal fun isSpoofableBluetoothCaller(args: Array<Any?>): Boolean {
+    val source = args.firstOrNull { it is AttributionSource } as? AttributionSource
+    val uid = source?.uid ?: Binder.getCallingUid()
+    val pkg = source?.packageName
+    return isSpoofableBluetoothIdentity(uid, pkg)
+}
 
+internal fun isSpoofableBluetoothIdentity(uid: Int, packageName: String?): Boolean {
+    if (uid == Process.INVALID_UID || uid <= 0) return false
+    if (Callers.isPlatform(uid)) return false
+    if (packageName != null && packageName in EXEMPT_BLUETOOTH_CALLER_PACKAGES) return false
+    if (packageName == null && Callers.isSystemSurface(uid)) return false
+    return true
 }

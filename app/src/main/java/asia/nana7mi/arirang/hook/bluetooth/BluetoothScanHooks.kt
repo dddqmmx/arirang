@@ -1,6 +1,7 @@
 package asia.nana7mi.arirang.hook.bluetooth
 
 import asia.nana7mi.arirang.hook.xposed.HookBridge
+import asia.nana7mi.arirang.hook.xposed.HookLog
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,6 +26,7 @@ internal class BluetoothScanHooks {
                 return@forEach
             }
 
+            var hookedCount = 0
             scanControllerClass.declaredMethods.forEach { method ->
                 if (method.name == "onScanResult" && method.isKnownControllerScanResult()
                 ) {
@@ -40,6 +42,7 @@ internal class BluetoothScanHooks {
                         args[CONTROLLER_ADDRESS_INDEX] = profile.address
                         args[CONTROLLER_ADV_DATA_INDEX] = advertisingData(profile.name)
                     })
+                    hookedCount++
                 }
 
                 if ((method.name == "onBatchScanReports" || method.name == "onBatchScanReportsInternal") &&
@@ -49,8 +52,13 @@ internal class BluetoothScanHooks {
                     HookBridge.hookMethod(method, BluetoothConfig.scanResultsOnlyWhenHidden.before {
                         result = null
                     })
+                    hookedCount++
                 }
             }
+            HookLog.i(
+                HookLog.Module.BLUETOOTH,
+                "hooked ${scanControllerClass.name} scan callbacks ($hookedCount method(s))"
+            )
             anyHooked = true
         }
         return anyHooked
