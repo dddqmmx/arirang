@@ -166,4 +166,16 @@
 
     <string name="cancel">キャンセル</string>
     <string name="ok">OK</string>
+
+    <string name="self_check_category_device">端末・識別子</string>
+    <string name="self_check_category_system">システム・センサー</string>
+    <string name="self_check_category_network">ネットワーク・位置情報</string>
+    <string name="self_check_category_apps">アプリ・アカウント</string>
+    <string name="self_check_back">戻る</string>
+    <string name="self_check_copy">コピー</string>
+    <string name="self_check_copied">クリップボードにコピーしました</string>
+    <string name="self_check_select_all">すべて選択</string>
+    <string name="self_check_select_none">クリア</string>
+    <string name="self_check_observing_title">観測データを収集中…</string>
+    <string name="self_check_observing_subtitle">Arirang へ結果を返却します</string>
 </resources>

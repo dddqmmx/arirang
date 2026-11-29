@@ -166,4 +166,16 @@
 
     <string name="cancel">取消</string>
     <string name="ok">确定</string>
+
+    <string name="self_check_category_device">设备与标识</string>
+    <string name="self_check_category_system">系统与传感器</string>
+    <string name="self_check_category_network">网络与定位</string>
+    <string name="self_check_category_apps">应用与账号</string>
+    <string name="self_check_back">返回</string>
+    <string name="self_check_copy">复制</string>
+    <string name="self_check_copied">已复制到剪贴板</string>
+    <string name="self_check_select_all">全选</string>
+    <string name="self_check_select_none">清空</string>
+    <string name="self_check_observing_title">正在采集观测数据…</string>
+    <string name="self_check_observing_subtitle">完成后将自动返回给 Arirang</string>
 </resources>

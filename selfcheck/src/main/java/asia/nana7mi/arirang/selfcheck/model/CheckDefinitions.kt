@@ -88,13 +88,16 @@ object CheckDefinitions {
         "android_id"
     )
 
-    val REQUIRED_PERMISSIONS = listOf(
-        android.Manifest.permission.ACCESS_NETWORK_STATE,
-        android.Manifest.permission.ACCESS_FINE_LOCATION,
-        android.Manifest.permission.READ_PHONE_STATE,
-        android.Manifest.permission.READ_PHONE_NUMBERS,
-        android.Manifest.permission.GET_ACCOUNTS,
-        android.Manifest.permission.BLUETOOTH_CONNECT,
-        android.Manifest.permission.NEARBY_WIFI_DEVICES
-    )
+    val REQUIRED_PERMISSIONS: List<String> = buildList {
+        add(android.Manifest.permission.ACCESS_NETWORK_STATE)
+        add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        add(android.Manifest.permission.READ_PHONE_STATE)
+        add(android.Manifest.permission.READ_PHONE_NUMBERS)
+        add(android.Manifest.permission.GET_ACCOUNTS)
+        add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        add(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            add("android.permission.ACCESS_LOCAL_NETWORK")
+        }
+    }
 }
