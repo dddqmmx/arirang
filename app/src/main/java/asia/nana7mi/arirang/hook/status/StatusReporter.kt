@@ -41,13 +41,38 @@ object StatusReporter {
     private val localWriters = HashSet<String>()
     private val latestLocal = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var connectionRegistered = false
+    private var lateListenerRegistered = false
 
-    /** The installs this process published last, so a late retry can be folded in. */
-    @Volatile
-    private var lastContext: PublishContext? = null
+    /**
+     * Accumulated hook-install state per producer.
+     *
+     * One host process can receive multiple [HookRegistry.dispatch] calls as
+     * packages sharing that process load (for example `android`,
+     * `com.android.providers.settings`, and `com.android.location.fused` all
+     * execute inside `system_server`). Keeping a per-producer map ensures later
+     * dispatches merge into the existing snapshot rather than overwriting the
+     * earlier modules' status rows.
+     */
+    private val producers = LinkedHashMap<String, ProducerState>()
 
-    private data class PublishContext(
-        val pkgParam: HookPackageParam,
+    private class ProducerState(
+        val producer: String,
+        val isLocalApp: Boolean,
+        var processName: String,
+        val installs: LinkedHashMap<Class<out HookModule>, Pair<HookModule, HookStatusRecorder.Install>> = LinkedHashMap()
+    ) {
+        fun snapshot(): ProducerSnapshot = ProducerSnapshot(
+            producer = producer,
+            isLocalApp = isLocalApp,
+            processName = processName,
+            installs = installs.values.associate { (module, install) -> module to install.copy() }
+        )
+    }
+
+    private data class ProducerSnapshot(
+        val producer: String,
+        val isLocalApp: Boolean,
+        val processName: String,
         val installs: Map<HookModule, HookStatusRecorder.Install>
     )
 
@@ -58,68 +83,88 @@ object StatusReporter {
         if (installs.isEmpty()) return
         val producer = StatusProducers.producerFor(pkgParam.packageName, pkgParam.processName)
             ?: return
+        val isLocalApp = pkgParam.packageName == BuildConfig.APPLICATION_ID
 
-        lastContext = PublishContext(pkgParam, installs)
-        synchronized(localWriters) {
-            if (pkgParam.packageName != BuildConfig.APPLICATION_ID && !connectionRegistered) {
+        val snapshot = synchronized(producers) {
+            val state = producers.getOrPut(producer) {
+                ProducerState(
+                    producer = producer,
+                    isLocalApp = isLocalApp,
+                    processName = pkgParam.processName
+                )
+            }
+            if (pkgParam.processName.isNotEmpty()) {
+                state.processName = pkgParam.processName
+            }
+            mergeInstalls(state.installs, installs)
+            if (!isLocalApp && !connectionRegistered) {
                 connectionRegistered = true
                 ArirangClient.addConnectionListener {
-                    executor.execute {
-                        val context = lastContext ?: return@execute
-                        send(producer, context.pkgParam, context.installs)
-                    }
+                    executor.execute { republishRemoteProducers() }
                 }
             }
+            if (!lateListenerRegistered) {
+                lateListenerRegistered = true
+                HookStatusRecorder.setLateInstallListener { _ ->
+                    republishLate()
+                }
+            }
+            state.snapshot()
         }
-        // A `Targets` retry that succeeds later re-runs this with its own
-        // counters folded in; registering once is enough.
-        HookStatusRecorder.setLateInstallListener { _ ->
-            republishLate()
-        }
-        executor.execute { send(producer, pkgParam, installs) }
+        executor.execute { sendSnapshot(snapshot) }
     }
 
     /**
-     * Republishes after a retried install recorded something.
-     *
-     * The retry happens in a framework callback, outside this process's
-     * `dispatch`; its counters come from [HookStatusRecorder.drainLate]. A
-     * retry updates the counts immediately; missing or failed install attempts
-     * remain visible rather than being silently erased.
+     * Republishes after a retried install recorded counters or cleared a
+     * temporary degrade reason.
      */
     private fun republishLate() {
         executor.execute {
-            val context = lastContext ?: return@execute
             val late = HookStatusRecorder.drainLate()
-            context.installs.forEach { (module, install) ->
-                late[module.javaClass.simpleName]?.let(install::merge)
+            val cleared = HookStatusRecorder.drainClearedDegrades()
+            if (late.isEmpty() && cleared.isEmpty()) return@execute
+
+            val updatedSnapshots = synchronized(producers) {
+                producers.values.mapNotNull { state ->
+                    var changed = false
+                    state.installs.values.forEach { (module, install) ->
+                        val name = module.javaClass.simpleName
+                        late[name]?.let {
+                            install.merge(it)
+                            changed = true
+                        }
+                        cleared[name]?.forEach { reason ->
+                            if (install.clearDegrade(reason)) changed = true
+                        }
+                    }
+                    if (changed) state.snapshot() else null
+                }
             }
-            val producer = StatusProducers.producerFor(context.pkgParam.packageName, context.pkgParam.processName)
-                ?: return@execute
-            send(producer, context.pkgParam, context.installs)
+            updatedSnapshots.forEach(::sendSnapshot)
         }
     }
 
-    private fun send(
-        producer: String,
-        pkgParam: HookPackageParam,
-        installs: Map<HookModule, HookStatusRecorder.Install>
-    ) {
-        // Uses only a connection the host already owns; never binds for diagnostics.
-        val document = buildDocument(producer, pkgParam, installs) ?: return
+    private fun republishRemoteProducers() {
+        val snapshots = synchronized(producers) {
+            producers.values.filterNot { it.isLocalApp }.map { it.snapshot() }
+        }
+        snapshots.forEach(::sendSnapshot)
+    }
 
-        executor.execute {
-            if (pkgParam.packageName == BuildConfig.APPLICATION_ID) {
-                writeLocal(producer, document)
-            } else {
-                ArirangClient.reportRuntimeStatus(producer, document)
-            }
+    private fun sendSnapshot(snapshot: ProducerSnapshot) {
+        // Uses only a connection the host already owns; never binds for diagnostics.
+        val document = buildDocument(snapshot.producer, snapshot.processName, snapshot.installs) ?: return
+
+        if (snapshot.isLocalApp) {
+            writeLocal(snapshot.producer, document)
+        } else {
+            ArirangClient.reportRuntimeStatus(snapshot.producer, document)
         }
 
         // The same process may also have a native document waiting in the
         // spool. Registering here means the forward is attempted on the
         // connection this report just proved exists, not speculatively.
-        NativeStatusForwarder.register(producer)
+        NativeStatusForwarder.register(snapshot.producer)
     }
 
     /**
@@ -158,22 +203,62 @@ object StatusReporter {
         }
     }
 
-    private fun buildDocument(
-        producer: String,
-        pkgParam: HookPackageParam,
+    internal fun mergeInstalls(
+        target: MutableMap<Class<out HookModule>, Pair<HookModule, HookStatusRecorder.Install>>,
+        incoming: Map<HookModule, HookStatusRecorder.Install>
+    ) {
+        incoming.forEach { (module, install) ->
+            val key = module.javaClass
+            val existing = target[key]
+            if (existing == null) {
+                target[key] = module to install.copy()
+            } else {
+                val acc = existing.second
+                val isNoOpDispatch = install.hooksInstalled == 0 &&
+                    install.classesMissed == 0 &&
+                    install.methodsMissed == 0 &&
+                    install.failures == 0 &&
+                    install.degraded.isEmpty() &&
+                    !install.skipped
+                if (!isNoOpDispatch) {
+                    acc.merge(install)
+                }
+            }
+        }
+    }
+
+    internal fun buildComponents(
         installs: Map<HookModule, HookStatusRecorder.Install>
-    ): String? = runCatching {
-        val components = installs.mapNotNull { (module, install) ->
-            val feature = StatusProducers.featureFor(module) ?: return@mapNotNull null
-            val component = StatusProducers.componentFor(module) ?: return@mapNotNull null
-            if (!StatusComponents.isKnown(feature, component)) return@mapNotNull null
+    ): List<ComponentStatus> {
+        val grouped = LinkedHashMap<Pair<String, String>, HookStatusRecorder.Install>()
+        installs.forEach { (module, install) ->
+            val feature = StatusProducers.featureFor(module) ?: return@forEach
+            val component = StatusProducers.componentFor(module) ?: return@forEach
+            if (!StatusComponents.isKnown(feature, component)) return@forEach
+            val key = feature to component
+            val acc = grouped[key]
+            if (acc == null) {
+                grouped[key] = install.copy()
+            } else {
+                acc.merge(install)
+            }
+        }
+        return grouped.map { (key, install) ->
             ComponentStatus(
-                feature = feature,
-                component = component,
+                feature = key.first,
+                component = key.second,
                 state = HookStatusRecorder.stateOf(install),
                 detail = HookStatusRecorder.detailOf(install)
             )
         }
+    }
+
+    private fun buildDocument(
+        producer: String,
+        processName: String,
+        installs: Map<HookModule, HookStatusRecorder.Install>
+    ): String? = runCatching {
+        val components = buildComponents(installs)
         if (components.isEmpty()) return@runCatching null
 
         val root = JSONObject()
@@ -191,7 +276,7 @@ object StatusReporter {
                 JSONObject()
                     .put("pid", android.os.Process.myPid())
                     .put("uid", android.os.Process.myUid())
-                    .put("name", pkgParam.processName)
+                    .put("name", processName)
                     .put("role", producer)
             )
             .put("moduleVersion", BuildConfig.VERSION_NAME)

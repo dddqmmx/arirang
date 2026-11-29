@@ -30,12 +30,18 @@ object HookStatusRecorder {
         var skipped = false
         var skipReason = ""
 
+        fun copy(): Install = Install().also { it.merge(this) }
+
+        fun clearDegrade(reason: String): Boolean = degraded.removeAll { it == reason }
+
         fun merge(other: Install) {
             hooksInstalled += other.hooksInstalled
             classesMissed += other.classesMissed
             methodsMissed += other.methodsMissed
             failures += other.failures
-            degraded += other.degraded
+            other.degraded.forEach { reason ->
+                if (reason !in degraded) degraded += reason
+            }
             if (other.skipped) {
                 skipped = true
                 skipReason = other.skipReason
@@ -43,7 +49,8 @@ object HookStatusRecorder {
         }
     }
 
-    private class Scope(val moduleName: String) {
+    @PublishedApi
+    internal class Scope(val moduleName: String) {
         val installs = LinkedHashMap<String, Install>()
         var current: Install = Install()
     }
@@ -57,6 +64,8 @@ object HookStatusRecorder {
      * succeeded on the second try read as never installed.
      */
     private val late = java.util.concurrent.ConcurrentHashMap<String, Install>()
+    private val lateClearedDegrades =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
 
     /** Called after a late install records something, so the report can refresh. */
     @Volatile
@@ -79,7 +88,56 @@ object HookStatusRecorder {
         return snapshot
     }
 
-    private val scopes = ThreadLocal<Scope?>()
+    /** Moves and clears degrade reasons cleared outside an active dispatch. */
+    fun drainClearedDegrades(): Map<String, Set<String>> {
+        val snapshot = HashMap<String, Set<String>>()
+        lateClearedDegrades.forEach { (module, reasons) ->
+            synchronized(reasons) {
+                if (reasons.isNotEmpty()) snapshot[module] = reasons.toSet()
+            }
+        }
+        lateClearedDegrades.clear()
+        return snapshot
+    }
+
+    /**
+     * Clears a temporary degrade reason once the condition that caused it has
+     * resolved (for example, after a deferred startup gate opens).
+     */
+    fun clearDegrade(moduleName: String, reason: String) {
+        val active = scopes.get()?.installs?.get(moduleName)
+        if (active != null) {
+            active.clearDegrade(reason)
+            return
+        }
+        late[moduleName]?.clearDegrade(reason)
+        val cleared = lateClearedDegrades.computeIfAbsent(moduleName) { HashSet() }
+        synchronized(cleared) { cleared.add(reason) }
+        lateListener?.invoke(moduleName)
+    }
+
+    /**
+     * Runs [block] with recording temporarily suspended on this thread.
+     *
+     * Used by shared plumbing such as `Targets` when installing one-time
+     * framework watchers, so those watcher hooks/lookups are not billed to
+     * whichever feature module happened to register first.
+     */
+    inline fun <T> withoutRecording(block: () -> T): T {
+        val savedScope = scopes.get()
+        val savedLate = lateThreadRecord.get()
+        if (savedScope != null) scopes.remove()
+        if (savedLate != null) lateThreadRecord.remove()
+        return try {
+            block()
+        } finally {
+            if (savedScope != null) scopes.set(savedScope)
+            if (savedLate != null) lateThreadRecord.set(savedLate)
+        }
+    }
+
+    @PublishedApi
+    internal val scopes = ThreadLocal<Scope?>()
 
     /**
      * Runs [block] as [module]'s install attempt and returns what it recorded.
@@ -154,7 +212,8 @@ object HookStatusRecorder {
     }
 
     /** The record a late install writes into, while it runs on this thread. */
-    private val lateThreadRecord = ThreadLocal<Install?>()
+    @PublishedApi
+    internal val lateThreadRecord = ThreadLocal<Install?>()
 
     private fun current(): Install? = scopes.get()?.current ?: lateThreadRecord.get()
 
@@ -176,7 +235,7 @@ object HookStatusRecorder {
 
     /** Marks this module degraded for [reason], e.g. a best-effort bridge. */
     fun degrade(reason: String) {
-        current()?.degraded?.add(reason)
+        current()?.let { if (reason !in it.degraded) it.degraded.add(reason) }
     }
 
     /** Marks this module as deliberately not installed. */

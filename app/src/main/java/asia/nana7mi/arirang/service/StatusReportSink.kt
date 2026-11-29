@@ -7,6 +7,8 @@ import asia.nana7mi.arirang.data.status.RuntimeStatusDocument
 import asia.nana7mi.arirang.data.status.StatusLayer
 import asia.nana7mi.arirang.data.status.StatusPaths
 import asia.nana7mi.arirang.data.status.StatusProducers
+import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
@@ -21,11 +23,15 @@ import java.util.concurrent.Executors
  *  - only the latest document per producer is kept. These are snapshots, not a
  *    log, so a burst of reports from one process collapses to one write.
  */
-class StatusReportSink(private val context: Context) {
-
-    private val executor = Executors.newSingleThreadExecutor { task ->
+class StatusReportSink internal constructor(
+    private val fileResolver: (StatusLayer, String) -> File?,
+    private val executor: Executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "ArirangStatusSink").apply { isDaemon = true }
     }
+) {
+    constructor(context: Context) : this(
+        fileResolver = { layer, producer -> StatusPaths.fileFor(context, layer, producer) }
+    )
 
     /** The document most recently accepted for each producer, awaiting a write. */
     private val pending = HashMap<String, String>()
@@ -46,17 +52,18 @@ class StatusReportSink(private val context: Context) {
         val report = RuntimeStatusDocument.decode(document) ?: return false
         if (report.producer != producer) return false
 
-        synchronized(pending) { pending["${report.layer.wireName}:$producer"] = document }
-        executor.execute { drain("${report.layer.wireName}:$producer") }
+        val key = "${report.layer.wireName}:$producer"
+        synchronized(pending) { pending[key] = document }
+        executor.execute { drain(key) }
         return true
     }
 
-    private fun drain(producer: String) {
-        val document = synchronized(pending) { pending.remove(producer) } ?: return
+    private fun drain(key: String) {
+        val document = synchronized(pending) { pending.remove(key) } ?: return
         val report = RuntimeStatusDocument.decode(document) ?: return
-        val file = StatusPaths.fileFor(context, report.layer, producer) ?: return
+        val file = fileResolver(report.layer, report.producer) ?: return
         if (!AtomicDocumentWrite.write(file, document)) {
-            Log.w(TAG, "could not persist the $producer status document")
+            Log.w(TAG, "could not persist the ${report.producer} status document")
         }
     }
 

@@ -49,6 +49,27 @@ object HookBridge {
         return found
     }
 
+    /**
+     * Looks up a class without counting a miss in [HookStatusRecorder].
+     *
+     * Use for speculative or version-fallback probes (for example probing a
+     * pre-APEX classloader while a `Targets` watcher handles the real APEX
+     * load, or iterating candidate class names where only one exists on any
+     * given Android release).
+     */
+    fun findClassQuietly(className: String, classLoader: ClassLoader?): Class<*>? =
+        runCatching { findClass(className, classLoader) }.getOrNull()
+
+    /**
+     * Resolves the first existing class among [classNames], recording a single
+     * class miss only if none of the candidates exist.
+     */
+    fun findFirstClassIfExists(classNames: Collection<String>, classLoader: ClassLoader?): Class<*>? {
+        val found = classNames.firstNotNullOfOrNull { findClassQuietly(it, classLoader) }
+        if (found == null) HookStatusRecorder.onClassMissed()
+        return found
+    }
+
     // ---- Hook Installation ----
 
     fun hookMethod(hookMethod: Member, callback: HookCallback): XposedInterface.HookHandle {
@@ -116,6 +137,21 @@ object HookBridge {
         methodName: String,
         callback: HookCallback
     ): Set<XposedInterface.HookHandle> {
+        val handles = hookAllMethodsQuietly(hookClass, methodName, callback)
+        if (handles.isEmpty()) HookStatusRecorder.onMethodMissed()
+        return handles
+    }
+
+    /**
+     * Hooks every overload of [methodName] in [hookClass]'s hierarchy without
+     * recording a method miss when absent. Callers that try version-specific
+     * method names should record a miss only if every variant was absent.
+     */
+    fun hookAllMethodsQuietly(
+        hookClass: Class<*>,
+        methodName: String,
+        callback: HookCallback
+    ): Set<XposedInterface.HookHandle> {
         val handles = mutableSetOf<XposedInterface.HookHandle>()
         var current: Class<*>? = hookClass
         val visited = mutableSetOf<String>()
@@ -131,7 +167,6 @@ object HookBridge {
             }
             current = current.superclass
         }
-        if (handles.isEmpty()) HookStatusRecorder.onMethodMissed()
         return handles
     }
 

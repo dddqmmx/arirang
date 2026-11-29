@@ -70,4 +70,44 @@ class ObservationComparisonTest {
         assertEquals(Verification.MISMATCH, ObservationComparison.compare(Expectation("sensor/list", listOf(entry), ComparisonKind.CONTAINS), Observation("sensor/list", emptyList())).state)
         assertEquals(Verification.MATCH, ObservationComparison.compare(Expectation("sensor/list", listOf(entry), ComparisonKind.CONTAINS), Observation("sensor/list", listOf(entry, "other"))).state)
     }
+
+    @Test fun matchedPlusUnavailableProducesPartialNotUnknown() {
+        val expectations = listOf(
+            Expectation("unique_identifier/androidId", listOf("0123456789abcdef")),
+            Expectation("unique_identifier/serial", listOf("SERIAL123"))
+        )
+        val result = ObservationComparison.feature(
+            config("""{"enabled":true}"""),
+            expectations,
+            report(
+                Observation.value("unique_identifier/androidId", "0123456789abcdef"),
+                Observation("unique_identifier/serial", emptyList(), "unavailable")
+            )
+        )
+        assertEquals(Verification.PARTIAL, result.state)
+        assertEquals(listOf(Verification.MATCH, Verification.UNKNOWN), result.rows.map { it.state })
+    }
+
+    @Test fun clipboardAndResetpropScopedDeviceInfoExpectationsStayAccurate() {
+        val clipboard = config("""{"enabled":true}""")
+        assertEquals(
+            Verification.NOT_APPLICABLE,
+            ObservationComparison.feature(clipboard, DiagnosticExpectations.build(ConfigIds.CLIPBOARD, clipboard), report()).state
+        )
+
+        val device = config("""{"enabled":true,"brand":"google","model":"Pixel","display":"SHOULD_NOT_EXPECT","time":12345}""")
+        val deviceRules = DiagnosticExpectations.build(ConfigIds.DEVICE_INFO, device)
+        assertTrue(deviceRules.any { it.key == "device_info/brand" })
+        assertTrue(deviceRules.any { it.key == "device_info/property/ro.product.model" })
+        assertFalse(deviceRules.any { it.key == "device_info/display" })
+        assertFalse(deviceRules.any { it.key == "device_info/time" })
+
+        val wifi = config("""{"enabled":true,"unchangedCurrentWifi":false,"unchangedScanResults":true,"currentSsid":"Home","currentBssid":""}""")
+        val wifiRules = DiagnosticExpectations.build(ConfigIds.WIFI, wifi)
+        assertFalse(wifiRules.any { it.key.endsWith("/currentBssid") })
+
+        val bt = config("""{"enabled":true,"deviceName":"Pixel","unchangedConnectedDevices":true,"unchangedScanResults":false}""")
+        val btRules = DiagnosticExpectations.build(ConfigIds.BLUETOOTH, bt)
+        assertEquals(listOf("bluetooth/deviceName"), btRules.map { it.key })
+    }
 }

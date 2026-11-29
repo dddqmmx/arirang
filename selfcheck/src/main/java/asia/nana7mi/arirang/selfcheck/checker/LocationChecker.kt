@@ -25,6 +25,8 @@ import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,30 +60,41 @@ class LocationChecker : SnapshotCheck() {
             }.getOrNull()
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_native_cache), nativeCache))
 
-            val nativeRealtime = awaitNativeCurrentLocation(context, locationManager)
-            values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_native_realtime), nativeRealtime))
-
-            val fusedCache = runCatching {
-                Tasks.await(fusedLocationClient.lastLocation, 1500L, TimeUnit.MILLISECONDS)
-            }.getOrNull()
-            values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_fused_cache), fusedCache))
-
-            val tokenSource = CancellationTokenSource()
-            val fusedRealtime = runCatching {
-                Tasks.await(
-                    fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token),
-                    2500L,
-                    TimeUnit.MILLISECONDS
+            val (nativeRealtime, fusedCache, fusedRealtime, fusedUpdates, nativeUpdates) = coroutineScope {
+                val nativeRealtimeDeferred = async(Dispatchers.IO) { awaitNativeCurrentLocation(context, locationManager) }
+                val fusedCacheDeferred = async(Dispatchers.IO) {
+                    runCatching {
+                        Tasks.await(fusedLocationClient.lastLocation, 1500L, TimeUnit.MILLISECONDS)
+                    }.getOrNull()
+                }
+                val fusedRealtimeDeferred = async(Dispatchers.IO) {
+                    val tokenSource = CancellationTokenSource()
+                    try {
+                        runCatching {
+                            Tasks.await(
+                                fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token),
+                                2500L,
+                                TimeUnit.MILLISECONDS
+                            )
+                        }.getOrNull()
+                    } finally {
+                        tokenSource.cancel()
+                    }
+                }
+                val fusedUpdatesDeferred = async(Dispatchers.IO) { awaitFusedLocationUpdates(fusedLocationClient) }
+                val nativeUpdatesDeferred = async(Dispatchers.IO) { awaitNativeLocationUpdates(context, locationManager) }
+                LocationProbes(
+                    nativeRealtime = nativeRealtimeDeferred.await(),
+                    fusedCache = fusedCacheDeferred.await(),
+                    fusedRealtime = fusedRealtimeDeferred.await(),
+                    fusedUpdates = fusedUpdatesDeferred.await(),
+                    nativeUpdates = nativeUpdatesDeferred.await()
                 )
-            }.getOrNull()
-            tokenSource.cancel()
+            }
+            values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_native_realtime), nativeRealtime))
+            values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_fused_cache), fusedCache))
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_fused_realtime), fusedRealtime))
-
-            val fusedUpdates = awaitFusedLocationUpdates(fusedLocationClient)
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_fused_updates), fusedUpdates))
-
-
-            val nativeUpdates = awaitNativeLocationUpdates(context, locationManager)
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_native_updates), nativeUpdates))
 
             val hasLocation = values.any { !it.contains(context.getString(R.string.self_check_location_no_data)) }
@@ -209,6 +222,14 @@ class LocationChecker : SnapshotCheck() {
             "Provider: ${location.provider ?: context.getString(R.string.self_check_unknown_name)}"
         ).joinToString("\n")
     }
+
+    private data class LocationProbes(
+        val nativeRealtime: Location?,
+        val fusedCache: Location?,
+        val fusedRealtime: Location?,
+        val fusedUpdates: Location?,
+        val nativeUpdates: Location?,
+    )
 
     private companion object {
         private const val LOCATION_UPDATES_TIMEOUT_MS = 5000L

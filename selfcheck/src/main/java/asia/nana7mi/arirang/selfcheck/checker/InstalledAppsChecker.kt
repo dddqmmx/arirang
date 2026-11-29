@@ -109,11 +109,17 @@ class InstalledAppsChecker : SnapshotCheck() {
                         if (pkg != selfPkg) found.add(pkg)
                     }
                 }
-                // App UIDs: 10000-50000
-                for (uid in 10000..50000) {
+                // App UIDs: scan from 10000 upward and stop after a large empty gap past the
+                // minimum scan floor so normal devices do not execute 40,000 empty Binder IPCs.
+                var emptyRun = 0
+                for (uid in APP_UID_START..APP_UID_END) {
                     coroutineContext.ensureActive()
-                    pm.getPackagesForUid(uid)?.forEach { pkg ->
-                        if (pkg != selfPkg) found.add(pkg)
+                    val pkgs = pm.getPackagesForUid(uid)
+                    if (!pkgs.isNullOrEmpty()) {
+                        emptyRun = 0
+                        pkgs.forEach { pkg -> if (pkg != selfPkg) found.add(pkg) }
+                    } else if (uid >= APP_UID_MIN_SCAN_END && ++emptyRun >= APP_UID_EMPTY_STOP_GAP) {
+                        break
                     }
                 }
                 EnumResult(found.sorted())
@@ -125,13 +131,18 @@ class InstalledAppsChecker : SnapshotCheck() {
                 for (uid in 0..2000) {
                     coroutineContext.ensureActive()
                     pm.getNameForUid(uid)?.let { name ->
-                        if (name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")) && name != selfPkg && name !in found) found.add(name)
+                        if (PACKAGE_NAME_REGEX.matches(name) && name != selfPkg) found.add(name)
                     }
                 }
-                for (uid in 10000..50000) {
+                var emptyRun = 0
+                for (uid in APP_UID_START..APP_UID_END) {
                     coroutineContext.ensureActive()
-                    pm.getNameForUid(uid)?.let { name ->
-                        if (name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")) && name != selfPkg && name !in found) found.add(name)
+                    val name = pm.getNameForUid(uid)
+                    if (name != null) {
+                        emptyRun = 0
+                        if (PACKAGE_NAME_REGEX.matches(name) && name != selfPkg) found.add(name)
+                    } else if (uid >= APP_UID_MIN_SCAN_END && ++emptyRun >= APP_UID_EMPTY_STOP_GAP) {
+                        break
                     }
                 }
                 EnumResult(found.sorted())
@@ -193,5 +204,13 @@ class InstalledAppsChecker : SnapshotCheck() {
         companion object {
             fun failed() = EnumResult(emptyList(), failed = true)
         }
+    }
+
+    private companion object {
+        private const val APP_UID_START = 10000
+        private const val APP_UID_MIN_SCAN_END = 11500
+        private const val APP_UID_END = 50000
+        private const val APP_UID_EMPTY_STOP_GAP = 1000
+        private val PACKAGE_NAME_REGEX = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
     }
 }

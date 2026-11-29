@@ -49,10 +49,11 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
         readAppSetId(context)?.let { observations += Observation.value("unique_identifier/appSetId", it); values.add("App Set ID: ${it.maskMiddle()}") }
         readWidevineId()?.let { observations += Observation.value("unique_identifier/widevineDrmId", it); values.add("Widevine DRM ID: ${it.maskMiddle()}") }
 
-        runCatching { Build.getSerial() }
+        val serial = runCatching { Build.getSerial() }
             .getOrNull()
             ?.takeUnless { it.isBlank() || it == Build.UNKNOWN }
-            ?.let { observations += Observation.value("unique_identifier/serial", it); values.add("Serial: ${it.maskMiddle()}") }
+        observations += Observation.value("unique_identifier/serial", serial)
+        serial?.let { values.add("Serial: ${it.maskMiddle()}") }
 
         Build.SERIAL
             .takeUnless { it.isBlank() || it == Build.UNKNOWN }
@@ -143,20 +144,22 @@ class UniqueIdentifiersChecker : SnapshotCheck() {
             ?.let { values.add("SIM serial: ${it.maskMiddle()}") }
 
         repeat(telephonyManager.phoneCount.coerceAtMost(4)) { slot ->
-            runCatching { telephonyManager.getImei(slot) }
+            val imei = runCatching { telephonyManager.getImei(slot) }
                 .getOrNull()
                 ?.takeUnless { it.isBlank() }
-                ?.let { observations += Observation.value("unique_identifier/imeiBySlot/$slot", it); values.add("IMEI slot $slot: ${it.maskMiddle()}") }
+            observations += Observation.value("unique_identifier/imeiBySlot/$slot", imei)
+            imei?.let { values.add("IMEI slot $slot: ${it.maskMiddle()}") }
 
             runCatching { telephonyManager.getMeid(slot) }
                 .getOrNull()
                 ?.takeUnless { it.isBlank() }
                 ?.let { values.add("MEID slot $slot: ${it.maskMiddle()}") }
 
-            runCatching { telephonyManager.getTypeAllocationCode(slot) }
+            val tac = runCatching { telephonyManager.getTypeAllocationCode(slot) }
                 .getOrNull()
                 ?.takeUnless { it.isBlank() }
-                ?.let { observations += Observation.value("unique_identifier/tacBySlot/$slot", it); values.add("Type allocation code slot $slot: ${it.maskMiddle()}") }
+            observations += Observation.value("unique_identifier/tacBySlot/$slot", tac)
+            tac?.let { values.add("Type allocation code slot $slot: ${it.maskMiddle()}") }
         }
 
         runCatching { subscriptionManager.activeSubscriptionInfoList.orEmpty() }

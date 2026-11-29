@@ -35,7 +35,10 @@ object StatusPaths {
      * `drm-hook.json`); the two must agree or one producer would appear twice
      * under two names.
      */
-    fun fileFor(context: Context, layer: StatusLayer, producer: String): File? {
+    fun fileFor(context: Context, layer: StatusLayer, producer: String): File? =
+        fileIn(directory(context), layer, producer)
+
+    fun fileIn(directory: File, layer: StatusLayer, producer: String): File? {
         if (!StatusProducers.isValid(producer)) return null
         val name = when {
             // The DRM layer has exactly one producer, and the shell-side relay
@@ -43,7 +46,7 @@ object StatusPaths {
             layer == StatusLayer.DRM -> "drm-hook.json"
             else -> "${layer.wireName}-$producer.json"
         }
-        return File(directory(context), name)
+        return File(directory, name)
     }
 
     /**

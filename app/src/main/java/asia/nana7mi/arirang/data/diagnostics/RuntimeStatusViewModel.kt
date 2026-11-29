@@ -17,6 +17,7 @@ import java.util.UUID
 
 data class FeatureDiagnostics(
     val feature: DiagnosticFeature,
+    val enabled: Boolean = false,
     val hooks: List<HookEvidence> = emptyList(),
     val comparison: FeatureComparison = FeatureComparison(Verification.NOT_RUN)
 )
@@ -44,6 +45,7 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
     var pendingVersions: Map<String, Long> = emptyMap()
         private set
     private var refreshJob: kotlinx.coroutines.Job? = null
+    private var acceptJob: kotlinx.coroutines.Job? = null
 
     fun restorePending(id: String, startedAt: Long, versions: Map<String, Long>) {
         pendingId = id
@@ -53,6 +55,9 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
     }
 
     fun refresh() {
+        // An in-flight accept() will run update() once it finishes decoding the
+        // selfcheck report; do not race with or duplicate it from onResume().
+        if (acceptJob?.isActive == true) return
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch { update() }
     }
@@ -75,7 +80,9 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
         val id = pendingId ?: return
         val versions = pendingVersions
         val startedAt = pendingStartedAt
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        acceptJob?.cancel()
+        acceptJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { document?.let(SelfCheckContract::decode) }
             if (pendingId != id) return@launch
             if (result == null || result.requestId != id || result.collectedAt < startedAt ||
@@ -93,20 +100,22 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
 
     private suspend fun update() {
         val snapshot = withContext(Dispatchers.IO) {
-            val runtime = repository.read()
             val configs = DiagnosticFeatures.all.associate { feature ->
                 feature.id to runCatching { JSONObject(ConfigRegistry.require(feature.id).snapshot(context)) }.getOrNull()
             }
+            val runtime = repository.read(configs)
             runtime to configs
         }
         val features = DiagnosticFeatures.all.map { feature ->
             val config = snapshot.second[feature.id]
+            val enabled = config?.optBoolean("enabled") == true
             val comparison = when {
                 config == null -> FeatureComparison(Verification.UNKNOWN)
-                report != null && reportVersions[feature.id] != config.optLong("lastModified") -> FeatureComparison(Verification.STALE)
+                report != null && reportVersions[feature.id] != config.optLong("lastModified") ->
+                    if (!enabled) FeatureComparison(Verification.DISABLED) else FeatureComparison(Verification.STALE)
                 else -> ObservationComparison.feature(config, DiagnosticExpectations.build(feature.id, config), report)
             }
-            FeatureDiagnostics(feature, snapshot.first.features[feature.id].orEmpty(), comparison)
+            FeatureDiagnostics(feature, enabled, snapshot.first.features[feature.id].orEmpty(), comparison)
         }
         mutable.value = mutable.value.copy(features = features, loading = false,
             collectedAt = report?.collectedAt, unreadableFiles = snapshot.first.problems)

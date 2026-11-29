@@ -189,7 +189,7 @@ internal object Targets {
     }
 
     private fun serviceManagerClass(): Class<*>? =
-        HookBridge.findClassIfExists(SERVICE_MANAGER_CLASS, null)
+        HookBridge.findClassQuietly(SERVICE_MANAGER_CLASS, null)
 
     private fun hookAddService() {
         if (!addServiceHooked.compareAndSet(false, true)) return
@@ -199,12 +199,14 @@ internal object Targets {
             HookLog.w(HookLog.Module.CORE, "Targets: $SERVICE_MANAGER_CLASS not found")
             return
         }
-        HookBridge.hookAllMethods(serviceManager, "addService", beforeHookedMethod {
-            val name = args.getOrNull(0) as? String ?: return@beforeHookedMethod
-            val waiter = serviceWaiters[name] ?: return@beforeHookedMethod
-            val binder = args.getOrNull(1) ?: return@beforeHookedMethod
-            waiter.publish(binder)
-        })
+        HookStatusRecorder.withoutRecording {
+            HookBridge.hookAllMethods(serviceManager, "addService", beforeHookedMethod {
+                val name = args.getOrNull(0) as? String ?: return@beforeHookedMethod
+                val waiter = serviceWaiters[name] ?: return@beforeHookedMethod
+                val binder = args.getOrNull(1) ?: return@beforeHookedMethod
+                waiter.publish(binder)
+            })
+        }
     }
 
     // ---- Services started by SystemServiceManager ----
@@ -227,7 +229,7 @@ internal object Targets {
         waiter.add(install)
 
         if (!startServiceFromJarHooked.compareAndSet(false, true)) return
-        val managerClass = HookBridge.findClassIfExists(SYSTEM_SERVICE_MANAGER_CLASS, classLoader)
+        val managerClass = HookBridge.findClassQuietly(SYSTEM_SERVICE_MANAGER_CLASS, classLoader)
         if (managerClass == null) {
             startServiceFromJarHooked.set(false)
             HookLog.w(
@@ -236,16 +238,18 @@ internal object Targets {
             )
             return
         }
-        HookBridge.hookAllMethods(managerClass, "startServiceFromJar", afterHookedMethod {
-            val className = args.getOrNull(0) as? String ?: return@afterHookedMethod
-            val waiter = systemServiceWaiters[className] ?: return@afterHookedMethod
-            val started = result ?: return@afterHookedMethod
-            HookLog.i(
-                HookLog.Module.CORE,
-                "Targets: startServiceFromJar($className) jar=${args.getOrNull(1)}"
-            )
-            waiter.publish(started)
-        })
+        HookStatusRecorder.withoutRecording {
+            HookBridge.hookAllMethods(managerClass, "startServiceFromJar", afterHookedMethod {
+                val className = args.getOrNull(0) as? String ?: return@afterHookedMethod
+                val waiter = systemServiceWaiters[className] ?: return@afterHookedMethod
+                val started = result ?: return@afterHookedMethod
+                HookLog.i(
+                    HookLog.Module.CORE,
+                    "Targets: startServiceFromJar($className) jar=${args.getOrNull(1)}"
+                )
+                waiter.publish(started)
+            })
+        }
     }
 
     // ---- Binders that publish themselves through Binder.attachInterface ----
@@ -259,18 +263,20 @@ internal object Targets {
         waiter.add(install)
 
         if (!attachInterfaceHooked.compareAndSet(false, true)) return
-        HookBridge.findAndHookMethod(
-            Binder::class.java,
-            "attachInterface",
-            IInterface::class.java,
-            String::class.java,
-            afterHookedMethod {
-                val attached = args.getOrNull(1) as? String ?: return@afterHookedMethod
-                val waiter = interfaceWaiters[attached] ?: return@afterHookedMethod
-                val owner = args.getOrNull(0) ?: return@afterHookedMethod
-                waiter.publish(owner)
-            }
-        )
+        HookStatusRecorder.withoutRecording {
+            HookBridge.findAndHookMethod(
+                Binder::class.java,
+                "attachInterface",
+                IInterface::class.java,
+                String::class.java,
+                afterHookedMethod {
+                    val attached = args.getOrNull(1) as? String ?: return@afterHookedMethod
+                    val waiter = interfaceWaiters[attached] ?: return@afterHookedMethod
+                    val owner = args.getOrNull(0) ?: return@afterHookedMethod
+                    waiter.publish(owner)
+                }
+            )
+        }
     }
 
     // ---- The host Application's Context ----
@@ -319,12 +325,14 @@ internal object Targets {
 
         if (applicationContextHooked.compareAndSet(false, true)) {
             runCatching {
-                val handles = HookBridge.hookAllMethods(Application::class.java, "onCreate", afterHookedMethod {
-                    val context = (thisObject as? Application)?.applicationContext
-                        ?: return@afterHookedMethod
-                    applicationContext = context
-                    for (target in contextInstalls) deliverContext(target, context)
-                })
+                val handles = HookStatusRecorder.withoutRecording {
+                    HookBridge.hookAllMethods(Application::class.java, "onCreate", afterHookedMethod {
+                        val context = (thisObject as? Application)?.applicationContext
+                            ?: return@afterHookedMethod
+                        applicationContext = context
+                        for (target in contextInstalls) deliverContext(target, context)
+                    })
+                }
                 // Nothing found is a failed install of the watcher, not a watcher that is in
                 // place; leaving the flag set would silence every later registration.
                 check(handles.isNotEmpty()) { "Application.onCreate not found" }
@@ -379,7 +387,7 @@ internal object Targets {
         val context = runCatching {
             // The boot classloader, as for the other framework classes here: ActivityThread is
             // on the boot classpath in every process, so nothing process-specific is needed.
-            val activityThread = HookBridge.findClassIfExists(ACTIVITY_THREAD_CLASS, null)
+            val activityThread = HookBridge.findClassQuietly(ACTIVITY_THREAD_CLASS, null)
                 ?: return@runCatching null
             val thread = HookBridge.callStaticMethod(activityThread, "currentActivityThread")
                 ?: return@runCatching null

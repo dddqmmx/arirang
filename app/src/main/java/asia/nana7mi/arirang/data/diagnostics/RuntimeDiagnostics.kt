@@ -5,6 +5,7 @@ import asia.nana7mi.arirang.R
 import asia.nana7mi.arirang.data.config.ConfigIds
 import asia.nana7mi.arirang.data.config.ConfigRegistry
 import asia.nana7mi.arirang.data.status.*
+import org.json.JSONObject
 import java.io.File
 
 data class DiagnosticFeature(val id: String, val title: Int)
@@ -33,7 +34,7 @@ data class RuntimeDiagnostics(val features: Map<String, List<HookEvidence>>, val
 
 /** Reads only the client-owned status directory. No hook classes or business controllers are called. */
 class RuntimeDiagnosticsRepository(private val context: Context) {
-    fun read(): RuntimeDiagnostics {
+    fun read(configs: Map<String, JSONObject?> = emptyMap()): RuntimeDiagnostics {
         val versions = ConfigRegistry.versions(context)
         val problems = mutableListOf<String>()
         val files = StatusPaths.allFiles(context).sortedByDescending(File::lastModified).take(32)
@@ -47,19 +48,31 @@ class RuntimeDiagnosticsRepository(private val context: Context) {
                 null
             } else report
         }
+        val widevineConfigured = configs[ConfigIds.UNIQUE_IDENTIFIER]?.let {
+            it.optBoolean("enabled") && it.optString("widevineDrmId").isNotBlank()
+        } ?: false
         val features = DiagnosticFeatures.all.associate { feature ->
+            val featureEnabled = configs[feature.id]?.optBoolean("enabled") ?: true
             val evidence = reports.flatMap { report ->
                 val freshness = freshness(report)
                 val version = report.config.sections[sectionName(feature.id)]
-                val problem = when {
-                    freshness != EvidenceProblem.NONE -> freshness
-                    report.config.error != "none" -> EvidenceProblem.CONFIG_ERROR
-                    version != null && version != versions[feature.id] -> EvidenceProblem.OLD_CONFIG
-                    else -> EvidenceProblem.NONE
-                }
-                report.components.filter { it.feature == feature.id }.map {
-                    HookEvidence(report.layer, report.producer, it.component,
-                        if (problem == EvidenceProblem.NONE) it.state else StatusState.UNKNOWN, it.detail, problem)
+                val isUnstagedDrm = report.layer == StatusLayer.DRM && report.config.error == "empty"
+                report.components.filter { it.feature == feature.id }.map { component ->
+                    val problem = when {
+                        freshness != EvidenceProblem.NONE -> freshness
+                        isUnstagedDrm -> if (widevineConfigured) EvidenceProblem.OLD_CONFIG else EvidenceProblem.NONE
+                        report.config.error != "none" -> EvidenceProblem.CONFIG_ERROR
+                        version != null && version != versions[feature.id] &&
+                            !(component.state == StatusState.SKIPPED && !featureEnabled) -> EvidenceProblem.OLD_CONFIG
+                        else -> EvidenceProblem.NONE
+                    }
+                    val effectiveState = when {
+                        problem != EvidenceProblem.NONE -> StatusState.UNKNOWN
+                        isUnstagedDrm && !widevineConfigured &&
+                            component.state == StatusState.DEGRADED && component.detail == "vtable" -> StatusState.SKIPPED
+                        else -> component.state
+                    }
+                    HookEvidence(report.layer, report.producer, component.component, effectiveState, component.detail, problem)
                 }
             }.toMutableList()
             expected(feature.id).forEach { (layer, producer, component) ->
@@ -67,6 +80,7 @@ class RuntimeDiagnosticsRepository(private val context: Context) {
                     evidence += HookEvidence(layer, producer, component, StatusState.UNKNOWN, problem = EvidenceProblem.MISSING)
                 }
             }
+            evidence.sortWith(compareBy({ layerOrder(it.layer) }, { it.producer }, { it.component }))
             feature.id to evidence
         }
         return RuntimeDiagnostics(features, problems)
@@ -74,19 +88,26 @@ class RuntimeDiagnosticsRepository(private val context: Context) {
 
     private fun freshness(report: ProducerReport) = HookEvidencePolicy.freshness(report, BootIdentity.current, BootIdentity.source == "boot_id")
 
+    private fun layerOrder(layer: StatusLayer) = when (layer) {
+        StatusLayer.XPOSED -> 0
+        StatusLayer.NATIVE -> 1
+        StatusLayer.DRM -> 2
+        StatusLayer.SHELL -> 3
+    }
+
     // Required evidence is explicit. A healthy layer cannot hide an absent companion layer.
     private fun expected(feature: String): List<Triple<StatusLayer, String, String>> = when (feature) {
         ConfigIds.CLIPBOARD -> xposed("access_hooks")
         ConfigIds.PACKAGE_LIST -> xposed("visibility_hooks")
         ConfigIds.WIFI -> xposed("service_hooks")
-        ConfigIds.BLUETOOTH -> xposed("manager_hooks")
+        ConfigIds.BLUETOOTH -> xposed("manager_hooks", StatusProducers.BLUETOOTH)
         ConfigIds.LOCATION -> xposed("provider_hooks")
         ConfigIds.VPN_STATUS -> xposed("network_hooks")
-        ConfigIds.SIM -> xposed("telephony_hooks", "phone") + listOf(Triple(StatusLayer.NATIVE, "phone", "property_reads"), Triple(StatusLayer.SHELL, "boot", "property_writes"))
+        ConfigIds.SIM -> xposed("telephony_hooks", StatusProducers.PHONE) + listOf(Triple(StatusLayer.NATIVE, StatusProducers.PHONE, "property_reads"), Triple(StatusLayer.SHELL, StatusProducers.BOOT, "property_writes"))
         ConfigIds.SENSOR -> native("sensor_list") + native("sensor_precision")
-        ConfigIds.DEVICE_INFO -> native("build_fields") + native("property_reads") + listOf(Triple(StatusLayer.SHELL, "boot", "property_reads"))
-        ConfigIds.SYSTEM_SETTING -> xposed("locale") + listOf(Triple(StatusLayer.NATIVE, "app", "time_zone"))
-        ConfigIds.UNIQUE_IDENTIFIER -> listOf(Triple(StatusLayer.DRM, "drm", "drm_hook"), Triple(StatusLayer.SHELL, "boot", "drm_stage"), Triple(StatusLayer.SHELL, "boot", "property_reads")) + xposed("settings_hooks") + xposed("gms_hooks", "gms")
+        ConfigIds.DEVICE_INFO -> native("build_fields") + native("property_reads") + listOf(Triple(StatusLayer.SHELL, StatusProducers.BOOT, "property_reads"))
+        ConfigIds.SYSTEM_SETTING -> xposed("locale") + listOf(Triple(StatusLayer.NATIVE, StatusProducers.APP, "time_zone"))
+        ConfigIds.UNIQUE_IDENTIFIER -> listOf(Triple(StatusLayer.DRM, StatusProducers.DRM, "drm_hook"), Triple(StatusLayer.SHELL, StatusProducers.BOOT, "drm_stage"), Triple(StatusLayer.SHELL, StatusProducers.BOOT, "property_reads")) + xposed("settings_hooks") + xposed("gms_hooks", StatusProducers.GMS)
         else -> emptyList()
     }
     private fun sectionName(feature: String) = when (feature) {

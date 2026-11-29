@@ -104,12 +104,14 @@ object StatusProducers {
     const val APP = "app"
     const val SYSTEM_SERVER = "system_server"
     const val PHONE = "phone"
+    const val BLUETOOTH = "bluetooth"
+    const val GMS = "gms"
     const val BOOT = "boot"
     const val SERVICE = "service"
     const val DRM = "drm"
 
     /** Every producer name a document may carry. */
-    val known: Set<String> = setOf(APP, SYSTEM_SERVER, PHONE, BOOT, SERVICE, DRM)
+    val known: Set<String> = setOf(APP, SYSTEM_SERVER, PHONE, BLUETOOTH, GMS, BOOT, SERVICE, DRM)
 
 
     private val NAME = Regex("^[a-z][a-z0-9_.-]{0,31}$")

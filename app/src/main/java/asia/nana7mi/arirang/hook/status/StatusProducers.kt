@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.status
 
+import android.os.Process
 import asia.nana7mi.arirang.data.config.ConfigIds
 import asia.nana7mi.arirang.data.status.StatusProducers as Producers
 import asia.nana7mi.arirang.hook.activation.XposedActivation
@@ -60,16 +61,40 @@ object StatusProducers {
      * The producer a package's process reports as.
      *
      * Only processes that already hold a Binder connection to the manager app
-     * report: system_server and the phone process. Everything else is reported
-     * as unknown rather than being given a new bind, because starting the
-     * manager service from GMS or Bluetooth is a real behaviour change with
-     * real cost.
+     * report: system_server, phone, bluetooth, and the primary GMS process.
+     * Everything else (including GMS helper sub-processes and standalone Wi-Fi)
+     * is omitted so reporting never introduces a new bind or clobbers the
+     * primary process's snapshot.
      */
-    fun producerFor(packageName: String, processName: String): String? = when {
-        packageName == asia.nana7mi.arirang.BuildConfig.APPLICATION_ID -> Producers.APP
-        packageName == "android" || processName == "system_server" -> Producers.SYSTEM_SERVER
-        packageName == "com.android.phone" || processName == "com.android.phone" -> Producers.PHONE
-        else -> null
+    fun producerFor(
+        packageName: String,
+        processName: String,
+        currentUid: Int = runCatching { Process.myUid() }.getOrDefault(-1)
+    ): String? {
+        // system_server loads third-party/APEX packages via createPackageContext(), which
+        // fires onPackageReady with that package's manifest processName while still running
+        // inside system_server (uid 1000). Never let system_server report under another
+        // process's producer name and overwrite its status document.
+        if (currentUid == Process.SYSTEM_UID) {
+            return when (packageName) {
+                "com.google.android.gms",
+                "com.android.bluetooth",
+                "com.google.android.bluetooth",
+                "com.android.phone" -> null
+                else -> Producers.SYSTEM_SERVER
+            }
+        }
+        return when {
+            packageName == asia.nana7mi.arirang.BuildConfig.APPLICATION_ID -> Producers.APP
+            packageName == "android" || processName == "system_server" || processName == "system" ->
+                Producers.SYSTEM_SERVER
+            packageName == "com.android.phone" || processName == "com.android.phone" -> Producers.PHONE
+            packageName == "com.android.bluetooth" ||
+                packageName == "com.google.android.bluetooth" ||
+                processName == "com.android.bluetooth" -> Producers.BLUETOOTH
+            packageName == "com.google.android.gms" && processName == "com.google.android.gms" -> Producers.GMS
+            else -> null
+        }
     }
 
     /** Whether this process reports over Binder at all. */

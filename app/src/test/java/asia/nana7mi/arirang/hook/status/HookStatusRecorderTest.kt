@@ -8,6 +8,8 @@ import asia.nana7mi.arirang.hook.api.HookModule
 import asia.nana7mi.arirang.hook.api.HookPackageParam
 import asia.nana7mi.arirang.hook.api.HookRegistry
 import asia.nana7mi.arirang.hook.clipboard.FuckClipboard
+import asia.nana7mi.arirang.hook.location.FuckLocation
+import asia.nana7mi.arirang.hook.settings.FuckSettingsProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -125,19 +127,86 @@ class HookStatusRecorderTest {
 
     @Test
     fun onlyTheProcessesThatAlreadyBindReport() {
-        // Reporting from GMS or Bluetooth would mean a new bind in those
-        // processes; v1 deliberately does not do that.
+        // system_server, phone, bluetooth, and primary GMS all bind to ArirangService;
+        // standalone Wi-Fi and secondary GMS helper processes do not.
         assertEquals(
-            StatusProducers.producerFor("android", "system_server"),
-            Producers.SYSTEM_SERVER
+            Producers.SYSTEM_SERVER,
+            StatusProducers.producerFor("android", "system_server")
         )
         assertEquals(
-            StatusProducers.producerFor("com.android.phone", "com.android.phone"),
-            Producers.PHONE
+            Producers.SYSTEM_SERVER,
+            StatusProducers.producerFor("com.android.providers.settings", "system")
         )
-        assertNull(StatusProducers.producerFor("com.google.android.gms", "com.google.android.gms"))
+        assertEquals(
+            Producers.PHONE,
+            StatusProducers.producerFor("com.android.phone", "com.android.phone")
+        )
+        assertEquals(
+            Producers.BLUETOOTH,
+            StatusProducers.producerFor("com.android.bluetooth", "com.android.bluetooth")
+        )
+        assertEquals(
+            Producers.GMS,
+            StatusProducers.producerFor("com.google.android.gms", "com.google.android.gms")
+        )
+        assertNull(StatusProducers.producerFor("com.google.android.gms", "com.google.android.gms.unstable"))
+        assertNull(StatusProducers.producerFor("com.google.android.gms", "com.google.android.gms", currentUid = 1000))
         assertNull(StatusProducers.producerFor("com.android.wifi", "com.android.wifi"))
-        assertNull(StatusProducers.producerFor("com.android.bluetooth", "com.android.bluetooth"))
+    }
+
+    @Test
+    fun clearingDegradeReasonRestoresOkState() {
+        val install = HookStatusRecorder.record(FakeModule {}) {
+            HookStatusRecorder.onHookInstalled()
+            HookStatusRecorder.degrade("deferred")
+        }
+        assertEquals(StatusState.DEGRADED, HookStatusRecorder.stateOf(install))
+        assertTrue(install.clearDegrade("deferred"))
+        assertEquals(StatusState.OK, HookStatusRecorder.stateOf(install))
+    }
+
+    @Test
+    fun withoutRecordingIsolatesInternalWatcherCalls() {
+        val install = HookStatusRecorder.record(FakeModule {}) {
+            HookStatusRecorder.withoutRecording {
+                HookStatusRecorder.onClassMissed()
+                HookStatusRecorder.onMethodMissed()
+                HookStatusRecorder.onHookInstalled()
+            }
+            HookStatusRecorder.onHookInstalled()
+        }
+        assertEquals(1, install.hooksInstalled)
+        assertEquals(0, install.classesMissed)
+        assertEquals(0, install.methodsMissed)
+        assertEquals(StatusState.OK, HookStatusRecorder.stateOf(install))
+    }
+
+    @Test
+    fun statusReporterAccumulatesMultipleDispatchesWithinSameProducer() {
+        val accumulated = LinkedHashMap<Class<out HookModule>, Pair<HookModule, HookStatusRecorder.Install>>()
+        val clipboard = FuckClipboard()
+        val location = FuckLocation()
+        val settings = FuckSettingsProvider()
+
+        val firstDispatch = mapOf<HookModule, HookStatusRecorder.Install>(
+            clipboard to HookStatusRecorder.Install().apply { hooksInstalled = 2 },
+            location to HookStatusRecorder.Install().apply { hooksInstalled = 5 }
+        )
+        val secondDispatch = mapOf<HookModule, HookStatusRecorder.Install>(
+            settings to HookStatusRecorder.Install().apply { hooksInstalled = 1 },
+            location to HookStatusRecorder.Install() // no-op dispatch when another package loads in system_server
+        )
+
+        StatusReporter.mergeInstalls(accumulated, firstDispatch)
+        StatusReporter.mergeInstalls(accumulated, secondDispatch)
+
+        val components = StatusReporter.buildComponents(
+            accumulated.values.associate { (module, install) -> module to install }
+        )
+        assertEquals(3, components.size)
+        assertTrue(components.any { it.feature == ConfigIds.CLIPBOARD && it.state == StatusState.OK })
+        assertTrue(components.any { it.feature == ConfigIds.LOCATION && it.state == StatusState.OK && it.detail == "hooks=5" })
+        assertTrue(components.any { it.feature == ConfigIds.UNIQUE_IDENTIFIER && it.component == "settings_hooks" && it.state == StatusState.OK })
     }
 
     @Test

@@ -10,7 +10,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 
-enum class Verification { NOT_RUN, MATCH, MISMATCH, UNKNOWN, DISABLED, STALE, NOT_APPLICABLE }
+enum class Verification { NOT_RUN, MATCH, PARTIAL, MISMATCH, UNKNOWN, DISABLED, STALE, NOT_APPLICABLE }
 enum class ComparisonKind { EXACT, SET, SUBSET, CONTAINS, DISJOINT, NUMBER, PRECISION, UNSUPPORTED }
 data class Expectation(val key: String, val values: List<String>, val kind: ComparisonKind = ComparisonKind.EXACT)
 data class ComparisonRow(val key: String, val expected: List<String>, val actual: List<String>?, val state: Verification)
@@ -41,8 +41,10 @@ object ObservationComparison {
         val rows = expectations.map { compare(it, observations[it.key]) }
         return FeatureComparison(when {
             rows.any { it.state == Verification.MISMATCH } -> Verification.MISMATCH
-            rows.isEmpty() || rows.any { it.state == Verification.UNKNOWN } -> Verification.UNKNOWN
-            else -> Verification.MATCH
+            rows.isEmpty() -> Verification.NOT_APPLICABLE
+            rows.all { it.state == Verification.MATCH } -> Verification.MATCH
+            rows.any { it.state == Verification.MATCH } -> Verification.PARTIAL
+            else -> Verification.UNKNOWN
         }, rows)
     }
 
@@ -85,13 +87,14 @@ object DiagnosticExpectations {
         fun unsupported(key: String) { add(Expectation(key, emptyList(), ComparisonKind.UNSUPPORTED)) }
         when (feature) {
             ConfigIds.DEVICE_INFO -> {
+                // Ordinary apps (including selfcheck) are not injected; they observe the
+                // global resetprop surface (ro.product.*, ro.hardware, ro.build.fingerprint).
                 listOf("brand", "manufacturer", "model", "device", "product", "board", "hardware",
-                    "display", "host", "id", "tags", "type", "user", "fingerprint").forEach { scalar(it) }
+                    "fingerprint").forEach { scalar(it) }
                 mapOf("brand" to "ro.product.brand", "manufacturer" to "ro.product.manufacturer",
                     "model" to "ro.product.model", "device" to "ro.product.device", "product" to "ro.product.name",
                     "board" to "ro.product.board", "hardware" to "ro.hardware", "fingerprint" to "ro.build.fingerprint")
                     .forEach { (field, property) -> scalar(field, "$feature/property/$property") }
-                if (config.optLong("time") > 0) scalar("time", kind = ComparisonKind.NUMBER)
             }
             ConfigIds.UNIQUE_IDENTIFIER -> {
                 listOf("androidId", "gaid", "appSetId", "serial").forEach { scalar(it) }
@@ -105,9 +108,12 @@ object DiagnosticExpectations {
             }
             ConfigIds.WIFI -> {
                 if (!config.optBoolean("unchangedCurrentWifi")) {
+                    val bssid = config.optString("currentBssid").lowercase(Locale.ROOT)
                     listOf("manager", "transport").forEach { channel ->
                         scalar("currentSsid", "$feature/$channel/currentSsid")
-                        add(Expectation("$feature/$channel/currentBssid", listOf(config.optString("currentBssid").lowercase(Locale.ROOT))))
+                        if (bssid.isNotEmpty()) {
+                            add(Expectation("$feature/$channel/currentBssid", listOf(bssid)))
+                        }
                     }
                     listOf("ipAddress", "gateway", "dns1", "dns2").forEach { scalar(it, "$feature/dhcp/$it") }
                 }
@@ -118,7 +124,6 @@ object DiagnosticExpectations {
                 scalar("deviceName")
                 if (!config.optBoolean("unchangedConnectedDevices")) list("$feature/connectedDevices",
                     if (config.optBoolean("hideConnectedDevices")) emptyList() else tuples(config.optJSONArray("connectedDevices"), "name", "address"))
-                if (!config.optBoolean("unchangedScanResults")) unsupported("$feature/scanResults")
             }
             ConfigIds.LOCATION -> {
                 val override = config.optJSONObject("perPackage")?.optJSONObject(SelfCheckContract.PACKAGE)
@@ -160,7 +165,6 @@ object DiagnosticExpectations {
                     if (hidden.isNotEmpty()) list("$feature/list", hidden, ComparisonKind.DISJOINT)
                     // Required entries are checked independently of the original sensors.
                     if (custom.isNotEmpty()) list("$feature/list", custom, ComparisonKind.CONTAINS)
-                    if (config.optString("vendorReplacement").isNotEmpty()) unsupported("$feature/vendorReplacement")
                     config.optJSONObject("precisionBySensorType")?.let { rules -> rules.keys().forEach { type ->
                         if (rules.optInt(type) > 0) scalar(type, "$feature/samples/$type", rules, ComparisonKind.PRECISION)
                     } }
@@ -204,7 +208,8 @@ object DiagnosticExpectations {
                     list("$feature/channel/$it", if (kind == ComparisonKind.DISJOINT) packages - exempt.toSet() else packages + exempt, kind)
                 }
             }
-            ConfigIds.CLIPBOARD -> unsupported("$feature/access") // Passive reads cannot prove ALLOW/DENY/PROMPT without a controlled clipboard fixture.
+            // Passive selfcheck reads cannot verify interactive ALLOW/DENY/PROMPT decisions.
+            ConfigIds.CLIPBOARD -> Unit
         }
     }
 
