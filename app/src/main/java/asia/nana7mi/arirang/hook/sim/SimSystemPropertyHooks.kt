@@ -1,5 +1,6 @@
 package asia.nana7mi.arirang.hook.sim
 
+import asia.nana7mi.arirang.hook.nativebridge.NativeSystemBridge
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.beforeHookedMethod
@@ -19,11 +20,18 @@ internal class SimSystemPropertyHooks(
      */
     private val currentConfig: () -> SimHookConfig?,
     private val profileForTelephonyManager: (MethodHookParam) -> SimProfile?,
-    private val profileForSlot: (slotIndex: Int?, allowFallback: Boolean) -> SimProfile?
+    private val profileForSlot: (slotIndex: Int?, allowFallback: Boolean) -> SimProfile?,
+    private val readProperty: (String) -> String = ::defaultReadSystemProperty,
+    private val writeProperty: (String, String) -> Unit = ::defaultWriteSystemProperty,
+    private val withoutNativeSpoofing: (() -> Unit) -> Unit = { block ->
+        NativeSystemBridge.withoutPropertySpoofing(block)
+    }
 ) {
     private val originalTelephonyProperties = ConcurrentHashMap<String, String>()
     private val wroteSpoofedProperties = AtomicBoolean(false)
     private val readingOriginalProperties = ThreadLocal<Boolean>()
+    private val writingManagedProperties = ThreadLocal<Boolean>()
+    private val propertySyncLock = Any()
 
     fun hookTelephonyPropertyWriters(classLoader: ClassLoader) {
         val telephonyManagerClass = HookBridge.findClassIfExists(
@@ -92,15 +100,23 @@ internal class SimSystemPropertyHooks(
             }
             .forEach { method ->
                 HookBridge.hookMethod(method, beforeHookedMethod {
+                    if (writingManagedProperties.get() == true) return@beforeHookedMethod
                     val key = args.firstOrNull()?.toString()
                     val incoming = args.getOrNull(1)?.toString()
                     val override = systemPropertyOverride(key) ?: return@beforeHookedMethod
-                    if (key != null && key in SYSTEM_PROPERTY_KEYS && incoming != null && incoming != override) {
-                        originalTelephonyProperties.putIfAbsent(key, incoming)
-                    }
+                    recordIncomingPropertyWrite(key, incoming, override)
                     args[1] = override
                 })
             }
+    }
+
+    internal fun recordIncomingPropertyWrite(key: String?, incoming: String?, override: String) {
+        if (writingManagedProperties.get() == true) return
+        if (key != null && key in SYSTEM_PROPERTY_KEYS && incoming != null && incoming != override) {
+            // Always track the latest real baseband write so an early-boot empty snapshot
+            // upgrades once the radio initializes and disabling spoofing restores live state.
+            originalTelephonyProperties[key] = incoming
+        }
     }
 
     fun hookGeneratedTelephonyProperties(classLoader: ClassLoader) {
@@ -173,53 +189,73 @@ internal class SimSystemPropertyHooks(
             }
     }
 
-    fun writeProofTelephonyProperties() {
-        runCatching {
-            val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", null)
-            val config = currentConfig()
-            if (config == null) {
-                restoreOriginalTelephonyProperties(systemPropertiesClass)
-                return
-            }
+    fun writeProofTelephonyProperties(resolvedConfig: SimHookConfig? = currentConfig()) {
+        synchronized(propertySyncLock) {
+            runCatching {
+                if (resolvedConfig == null) {
+                    restoreOriginalTelephonyProperties()
+                    return
+                }
 
-            // Snapshot real radio properties before our very first spoof write so disabling
-            // SIM spoofing can cleanly restore real operator properties without a reboot.
-            if (originalTelephonyProperties.isEmpty()) {
-                readingOriginalProperties.set(true)
+                // Snapshot every missing real radio property before writing spoofed values so
+                // an earlier single-key baseband write never skips the remaining keys, and bypass
+                // both Java and native/libc property hooks so we capture real system values.
+                val missingKeys = SYSTEM_PROPERTY_KEYS.filterNot { originalTelephonyProperties.containsKey(it) }
+                if (missingKeys.isNotEmpty()) {
+                    withoutNativeSpoofing {
+                        readingOriginalProperties.set(true)
+                        try {
+                            missingKeys.forEach { key ->
+                                runCatching { readProperty(key) }
+                                    .onSuccess { current ->
+                                        originalTelephonyProperties.putIfAbsent(key, current)
+                                    }
+                            }
+                        } finally {
+                            readingOriginalProperties.remove()
+                        }
+                    }
+                }
+
+                var wroteAny = false
+                writingManagedProperties.set(true)
                 try {
-                    SYSTEM_PROPERTY_KEYS.forEach { key ->
-                        val current = runCatching {
-                            HookBridge.callStaticMethod(systemPropertiesClass, "get", key, "") as? String
-                        }.getOrNull().orEmpty()
-                        originalTelephonyProperties.putIfAbsent(key, current)
+                    listOf(
+                        "gsm.sim.operator.iso-country" to resolvedConfig.countryIsoPropertyValue,
+                        "gsm.sim.operator.numeric" to resolvedConfig.operatorNumericPropertyValue,
+                        "gsm.sim.operator.alpha" to resolvedConfig.alphaPropertyValue,
+                        "gsm.operator.iso-country" to resolvedConfig.countryIsoPropertyValue,
+                        "gsm.operator.numeric" to resolvedConfig.operatorNumericPropertyValue,
+                        "gsm.operator.alpha" to resolvedConfig.alphaPropertyValue
+                    ).forEach { (key, value) ->
+                        writeProperty(key, value)
+                        wroteAny = true
                     }
                 } finally {
-                    readingOriginalProperties.remove()
+                    writingManagedProperties.remove()
+                    if (wroteAny) {
+                        wroteSpoofedProperties.set(true)
+                    }
                 }
+            }.onFailure {
+                HookLog.w(HookLog.Module.SIM, "failed to write proof telephony properties: ${it.message}")
             }
-
-            listOf(
-                "gsm.sim.operator.iso-country" to config.countryIsoPropertyValue,
-                "gsm.sim.operator.numeric" to config.operatorNumericPropertyValue,
-                "gsm.sim.operator.alpha" to config.alphaPropertyValue,
-                "gsm.operator.iso-country" to config.countryIsoPropertyValue,
-                "gsm.operator.numeric" to config.operatorNumericPropertyValue,
-                "gsm.operator.alpha" to config.alphaPropertyValue
-            ).forEach { (key, value) ->
-                HookBridge.callStaticMethod(systemPropertiesClass, "set", key, value)
-            }
-            wroteSpoofedProperties.set(true)
-        }.onFailure {
-            HookLog.w(HookLog.Module.SIM, "failed to write proof telephony properties: ${it.message}")
         }
     }
 
-    private fun restoreOriginalTelephonyProperties(systemPropertiesClass: Class<*>) {
+    private fun restoreOriginalTelephonyProperties() {
         if (!wroteSpoofedProperties.compareAndSet(true, false)) return
-        originalTelephonyProperties.forEach { (key, originalValue) ->
-            runCatching {
-                HookBridge.callStaticMethod(systemPropertiesClass, "set", key, originalValue)
+        val snapshot = originalTelephonyProperties.toMap()
+        originalTelephonyProperties.clear()
+        writingManagedProperties.set(true)
+        try {
+            snapshot.forEach { (key, originalValue) ->
+                runCatching {
+                    writeProperty(key, originalValue)
+                }
             }
+        } finally {
+            writingManagedProperties.remove()
         }
         HookLog.i(HookLog.Module.SIM, "restored original telephony properties after spoof disable")
     }
@@ -295,6 +331,16 @@ internal class SimSystemPropertyHooks(
 
 
     private companion object {
+        private fun defaultReadSystemProperty(key: String): String {
+            val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", null)
+            return (HookBridge.callStaticMethod(systemPropertiesClass, "get", key, "") as? String).orEmpty()
+        }
+
+        private fun defaultWriteSystemProperty(key: String, value: String) {
+            val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", null)
+            HookBridge.callStaticMethod(systemPropertiesClass, "set", key, value)
+        }
+
         private val SYSTEM_PROPERTY_KEYS = setOf(
             "gsm.sim.operator.iso-country",
             "gsm.sim.operator.numeric",

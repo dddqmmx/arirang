@@ -142,17 +142,18 @@ This document provides in-depth technical documentation for all features current
 ---
 
 ### Language & Time Zone Masking
-- **Status**: Experimental / Imperfect
-- **Description**: Configure per-app system language tags and default time zones.
+- **Status**: Experimental (Language: system-side; Time Zone: Opt-in Advanced Setting, off by default)
+- **Description**: Configure per-app system language tags, and optionally per-app default time zones.
 - **Mechanism**:
-  - **Language**: Intercepted via `LocaleManagerService` in `system_server` on Android 13+.
-  - **Time Zone**: Implemented via `arirang-submodule` through anonymous memory copy-on-write (CoW) of the `persist.sys.timezone` bionic property mapping during `postAppSpecialize`, followed by clearing Java (`java.util.TimeZone`) and ICU (`android.icu.util.TimeZone`) process-local caches. Zygisk unloads (`DLCLOSE`) immediately after initialization.
-- **Known Imperfections & Limitations**:
-  1. **Isolated Sandboxed Processes**: Sandboxed services (e.g. separate WebView rendering processes, `uid >= 90000`) are excluded by policy to preserve stability. Web content in external isolated renderers may observe the real time zone.
-  2. **Raw System Call Bypass**: If an adversarial app or security SDK bypasses libc/bionic and directly invokes `open("/dev/__properties__/u:object_r:timezone_prop:s0", O_RDONLY)` followed by `read` or `mmap`, it will observe the real shared file on disk.
-  3. **Memory Mapping Tell**: In `/proc/self/maps`, the property VMA becomes an anonymous private mapping (`r--p`) rather than a shared file mapping (`r--s`), which can be detected by sophisticated memory structure scanners.
-  4. **Direct Zoneinfo File Access**: Does not intercept applications or standalone runtimes that directly read timezone database files under `/system/usr/share/zoneinfo/` or maintain custom time engines.
-  5. **Cross-Source Discrepancies**: Spoofing only alters the software timezone setting; it does not change the client public IP (GeoIP), cellular base station NITZ time, or GPS coordinates.
+  - **Language**: Intercepted via `LocaleManagerService` in `system_server` on Android 13+. Never touches ordinary application processes.
+  - **Time Zone (Opt-in, default OFF)**: Disabled and completely hidden from the System Settings UI unless **Per-App Time Zone** is enabled in **Advanced Settings** and the device is rebooted. Because `persist.sys.timezone` is read directly from shared memory (`/dev/__properties__`) without crossing any system service IPC, per-app time zone requires `arirang-submodule` to activate its optional Zygisk library (`lib/libarirang_zygisk_tz.so` → `zygisk/arm64-v8a.so` at `post-fs-data`), perform anonymous memory copy-on-write (CoW) on the property mapping during `postAppSpecialize`, clear Java/ICU caches, and immediately unload (`DLCLOSE`). When the switch is off, no Zygisk library is staged and no ordinary application process is entered.
+- **Known Imperfections & Limitations (when Per-App Time Zone is enabled)**:
+  1. **Ordinary App Launch Contact**: Enabling the switch activates a Zygisk library that runs `onLoad`/`preAppSpecialize`/`postAppSpecialize` (and `DLCLOSE`) in non-excluded app processes on cold start. Turning the switch off and rebooting removes `zygisk/arm64-v8a.so` completely.
+  2. **Isolated Sandboxed Processes**: Sandboxed services (e.g. separate WebView rendering processes, `uid >= 90000`) are excluded by policy to preserve stability. Web content in external isolated renderers may observe the real time zone.
+  3. **Raw System Call Bypass**: If an adversarial app or security SDK bypasses libc/bionic and directly invokes `open("/dev/__properties__/u:object_r:timezone_prop:s0", O_RDONLY)` followed by `read` or `mmap`, it will observe the real shared file on disk.
+  4. **Memory Mapping Tell**: In `/proc/self/maps`, the property VMA becomes an anonymous private mapping (`r--p`) rather than a shared file mapping (`r--s`), which can be detected by sophisticated memory structure scanners.
+  5. **Direct Zoneinfo File Access**: Does not intercept applications or standalone runtimes that directly read timezone database files under `/system/usr/share/zoneinfo/` or maintain custom time engines.
+  6. **Cross-Source Discrepancies**: Spoofing only alters the software timezone setting; it does not change the client public IP (GeoIP), cellular base station NITZ time, or GPS coordinates.
 
 ---
 

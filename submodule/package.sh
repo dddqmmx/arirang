@@ -87,6 +87,7 @@ cmake -S "$ROOT_DIR" -B "$BUILD_DIR" \
 cmake --build "$BUILD_DIR"
 
 for artifact in \
+  "$BUILD_DIR/libarirang_system_hook.so" \
   "$BUILD_DIR/libarirang_zygisk.so" \
   "$BUILD_DIR/libarirang_drm_hook.so" \
   "$BUILD_DIR/arirang_injector"; do
@@ -97,7 +98,7 @@ for artifact in \
 done
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/arirang-module-stage.XXXXXX")"
-mkdir -p -- "$STAGE_DIR/lib" "$STAGE_DIR/zygisk" "$STAGE_DIR/bin"
+mkdir -p -- "$STAGE_DIR/lib" "$STAGE_DIR/bin"
 
 install_module_source() {
   local source="$1" destination="$2" mode="$3"
@@ -111,6 +112,7 @@ install_module_source() {
 install_module_source "$ROOT_DIR/module/module.prop" "$STAGE_DIR/module.prop" 0644
 install_module_source "$ROOT_DIR/module/post-fs-data.sh" "$STAGE_DIR/post-fs-data.sh" 0755
 install_module_source "$ROOT_DIR/module/service.sh" "$STAGE_DIR/service.sh" 0755
+install_module_source "$ROOT_DIR/module/uninstall.sh" "$STAGE_DIR/uninstall.sh" 0755
 install_module_source "$ROOT_DIR/module/sepolicy.rule" "$STAGE_DIR/sepolicy.rule" 0644
 for library_script in "$ROOT_DIR"/module/lib/*.sh; do
   [[ -f "$library_script" && ! -L "$library_script" ]] || {
@@ -119,7 +121,8 @@ for library_script in "$ROOT_DIR"/module/lib/*.sh; do
   }
   install_module_source "$library_script" "$STAGE_DIR/lib/${library_script##*/}" 0644
 done
-install -m 0644 "$BUILD_DIR/libarirang_zygisk.so" "$STAGE_DIR/zygisk/arm64-v8a.so"
+install -m 0644 "$BUILD_DIR/libarirang_system_hook.so" "$STAGE_DIR/lib/libarirang_system_hook.so"
+install -m 0644 "$BUILD_DIR/libarirang_zygisk.so" "$STAGE_DIR/lib/libarirang_zygisk_tz.so"
 install -m 0644 "$BUILD_DIR/libarirang_drm_hook.so" "$STAGE_DIR/lib/libarirang_drm_hook.so"
 install -m 0755 "$BUILD_DIR/arirang_injector" "$STAGE_DIR/bin/arirang_injector"
 
@@ -151,7 +154,7 @@ TMP_ZIP="$ARCHIVE_DIR/arirang-submodule.zip"
 (
   cd "$STAGE_DIR"
   zip -q -r "$TMP_ZIP" \
-    module.prop post-fs-data.sh service.sh sepolicy.rule lib zygisk bin
+    module.prop post-fs-data.sh service.sh uninstall.sh sepolicy.rule lib bin
 )
 unzip -t "$TMP_ZIP" >/dev/null
 chmod 0644 "$TMP_ZIP"

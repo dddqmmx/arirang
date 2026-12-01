@@ -45,6 +45,7 @@ private enum class GlobalPicker { TIME_ZONE, LANGUAGE }
 @Composable
 internal fun SystemSettingConfigScreen(
     initialConfig: SystemSettingPrefs.Config,
+    perAppTimeZoneEnabled: Boolean,
     onBack: () -> Unit,
     onSave: (SystemSettingPrefs.Config) -> Unit
 ) {
@@ -63,15 +64,26 @@ internal fun SystemSettingConfigScreen(
     val followDefaultLabel = stringResource(R.string.system_setting_follow_default)
 
     // Several hundred time zones and more locales; built once, not per frame.
-    val globalTimeZoneItems = remember(unchangedLabel) { timeZonePickerItems(unchangedLabel) }
+    val globalTimeZoneItems = remember(unchangedLabel, perAppTimeZoneEnabled) {
+        if (perAppTimeZoneEnabled) timeZonePickerItems(unchangedLabel) else emptyList()
+    }
     val globalLanguageItems = remember(unchangedLabel) { languagePickerItems(unchangedLabel) }
-    val overrideTimeZoneItems = remember(followDefaultLabel) { timeZonePickerItems(followDefaultLabel) }
+    val overrideTimeZoneItems = remember(followDefaultLabel, perAppTimeZoneEnabled) {
+        if (perAppTimeZoneEnabled) timeZonePickerItems(followDefaultLabel) else emptyList()
+    }
     val overrideLanguageItems = remember(followDefaultLabel) { languagePickerItems(followDefaultLabel) }
+
+    fun hasVisibleOverride(packageName: String): Boolean {
+        val override = config.perPackage[packageName] ?: return false
+        return !override.enabled ||
+            override.languageTag.isNotEmpty() ||
+            (perAppTimeZoneEnabled && override.timeZoneId.isNotEmpty())
+    }
 
     val visibleApps = apps
         .matching(typeFilter, query)
         .sortedWith(
-            compareByDescending<AppEntry> { it.packageName in config.perPackage }
+            compareByDescending<AppEntry> { hasVisibleOverride(it.packageName) }
                 .thenBy { it.label.lowercase() }
         )
 
@@ -99,7 +111,13 @@ internal fun SystemSettingConfigScreen(
                 ConfigSectionCard(title = stringResource(R.string.system_setting_section_enable)) {
                     ToggleSettingRow(
                         title = stringResource(R.string.system_setting_enable),
-                        summary = stringResource(R.string.system_setting_enable_summary),
+                        summary = stringResource(
+                            if (perAppTimeZoneEnabled) {
+                                R.string.system_setting_enable_summary
+                            } else {
+                                R.string.system_setting_enable_language_only_summary
+                            }
+                        ),
                         checked = config.enabled,
                         onCheckedChange = { config = config.copy(enabled = it) }
                     )
@@ -113,11 +131,13 @@ internal fun SystemSettingConfigScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    ValueRow(
-                        label = stringResource(R.string.system_setting_time_zone),
-                        value = config.timeZoneId.ifEmpty { unchangedLabel },
-                        onClick = { globalPicker = GlobalPicker.TIME_ZONE }
-                    )
+                    if (perAppTimeZoneEnabled) {
+                        ValueRow(
+                            label = stringResource(R.string.system_setting_time_zone),
+                            value = config.timeZoneId.ifEmpty { unchangedLabel },
+                            onClick = { globalPicker = GlobalPicker.TIME_ZONE }
+                        )
+                    }
                     ValueRow(
                         label = stringResource(R.string.system_setting_language),
                         value = config.languageTag.ifEmpty { unchangedLabel },
@@ -154,8 +174,8 @@ internal fun SystemSettingConfigScreen(
                 val app = visibleApps[index]
                 AppOverrideRow(
                     app = app,
-                    summary = overrideSummary(config, app.packageName),
-                    isOverridden = app.packageName in config.perPackage,
+                    summary = overrideSummary(config, app.packageName, perAppTimeZoneEnabled),
+                    isOverridden = hasVisibleOverride(app.packageName),
                     onClick = { editingApp = app }
                 )
             }
@@ -163,17 +183,21 @@ internal fun SystemSettingConfigScreen(
     }
 
     when (globalPicker) {
-        GlobalPicker.TIME_ZONE -> SearchablePickerDialog(
-            title = stringResource(R.string.system_setting_time_zone),
-            items = globalTimeZoneItems,
-            selectedId = config.timeZoneId,
-            searchPlaceholder = stringResource(R.string.system_setting_search_time_zone),
-            onDismiss = { globalPicker = null },
-            onSelect = {
-                config = config.copy(timeZoneId = it)
-                globalPicker = null
-            }
-        )
+        GlobalPicker.TIME_ZONE -> if (perAppTimeZoneEnabled) {
+            SearchablePickerDialog(
+                title = stringResource(R.string.system_setting_time_zone),
+                items = globalTimeZoneItems,
+                selectedId = config.timeZoneId,
+                searchPlaceholder = stringResource(R.string.system_setting_search_time_zone),
+                onDismiss = { globalPicker = null },
+                onSelect = {
+                    config = config.copy(timeZoneId = it)
+                    globalPicker = null
+                }
+            )
+        } else {
+            globalPicker = null
+        }
 
         GlobalPicker.LANGUAGE -> SearchablePickerDialog(
             title = stringResource(R.string.system_setting_language),
@@ -192,9 +216,15 @@ internal fun SystemSettingConfigScreen(
 
     editingApp?.let { app ->
         val existing = config.perPackage[app.packageName]
+        val hasClearableOverride = existing != null && (
+            !existing.enabled ||
+                existing.languageTag.isNotEmpty() ||
+                (perAppTimeZoneEnabled && existing.timeZoneId.isNotEmpty())
+            )
         AppOverrideDialog(
             app = app,
             override = existing,
+            showTimeZone = perAppTimeZoneEnabled,
             timeZoneItems = overrideTimeZoneItems,
             languageItems = overrideLanguageItems,
             onDismiss = { editingApp = null },
@@ -203,10 +233,11 @@ internal fun SystemSettingConfigScreen(
                 // An override that changes nothing is stored anyway when it is
                 // disabled — "this app is exempt" is itself a decision — but an
                 // enabled, all-default override is dropped so it does not sit in
-                // the config looking meaningful.
+                // the config looking meaningful. Preserve any hidden timeZoneId
+                // while per-app time zone UI is off so it is not silently wiped.
                 val isNoOp = override.enabled &&
-                    override.timeZoneId.isEmpty() &&
-                    override.languageTag.isEmpty()
+                    override.languageTag.isEmpty() &&
+                    override.timeZoneId.isEmpty()
                 config = if (isNoOp) {
                     config.copy(perPackage = config.perPackage - app.packageName)
                 } else if (config.perPackage.size < SystemSettingPrefs.MAX_PACKAGE_OVERRIDES ||
@@ -217,11 +248,25 @@ internal fun SystemSettingConfigScreen(
                     config
                 }
             },
-            onClear = existing?.let {
+            onClear = if (hasClearableOverride) {
                 {
                     editingApp = null
-                    config = config.copy(perPackage = config.perPackage - app.packageName)
+                    config = if (!perAppTimeZoneEnabled && existing.timeZoneId.isNotEmpty()) {
+                        config.copy(
+                            perPackage = config.perPackage + (
+                                app.packageName to SystemSettingPrefs.Override(
+                                    enabled = true,
+                                    timeZoneId = existing.timeZoneId,
+                                    languageTag = ""
+                                )
+                            )
+                        )
+                    } else {
+                        config.copy(perPackage = config.perPackage - app.packageName)
+                    }
                 }
+            } else {
+                null
             }
         )
     }
@@ -229,7 +274,11 @@ internal fun SystemSettingConfigScreen(
 
 /** What this app ends up seeing, phrased for a list row. */
 @Composable
-private fun overrideSummary(config: SystemSettingPrefs.Config, packageName: String): String {
+private fun overrideSummary(
+    config: SystemSettingPrefs.Config,
+    packageName: String,
+    perAppTimeZoneEnabled: Boolean
+): String {
     if (!config.enabled) return stringResource(R.string.system_setting_disabled)
     val override = config.perPackage[packageName]
     if (override != null && !override.enabled) {
@@ -237,8 +286,10 @@ private fun overrideSummary(config: SystemSettingPrefs.Config, packageName: Stri
     }
     val resolved = SystemSettingPrefs.resolveFor(config, packageName)
     val unchanged = stringResource(R.string.system_setting_unchanged)
-    // Both empty would otherwise read "Leave unchanged · Leave unchanged".
-    val summary = if (resolved.timeZoneId.isEmpty() && resolved.languageTag.isEmpty()) {
+    val summary = if (!perAppTimeZoneEnabled) {
+        resolved.languageTag.ifEmpty { unchanged }
+    } else if (resolved.timeZoneId.isEmpty() && resolved.languageTag.isEmpty()) {
+        // Both empty would otherwise read "Leave unchanged · Leave unchanged".
         unchanged
     } else {
         stringResource(
@@ -247,7 +298,11 @@ private fun overrideSummary(config: SystemSettingPrefs.Config, packageName: Stri
             resolved.languageTag.ifEmpty { unchanged }
         )
     }
-    return if (override == null) {
+    val hasExplicitOverride = override != null && (
+        override.languageTag.isNotEmpty() ||
+            (perAppTimeZoneEnabled && override.timeZoneId.isNotEmpty())
+        )
+    return if (!hasExplicitOverride) {
         stringResource(R.string.system_setting_row_default, summary)
     } else {
         summary

@@ -86,29 +86,36 @@ internal fun rewriteLocationContainer(value: Any?, profile: LocationProfile): An
 
 internal fun spoofNmea(nmea: String, profile: LocationProfile): String {
     val header = nmea.substringBefore(',').uppercase()
-    if (!header.endsWith("GGA") && !header.endsWith("RMC")) return nmea
+    val isGga = header.endsWith("GGA")
+    val isRmc = header.endsWith("RMC")
+    if (!isGga && !isRmc) return nmea
 
     val originalParts = nmea.substringBefore('*').split(',').toMutableList()
-    if (originalParts.size < 7) return nmea
-
     val lat = latitudeToNmea(profile.latitude)
     val lon = longitudeToNmea(profile.longitude)
-    originalParts[2] = lat.first
-    originalParts[3] = lat.second
-    originalParts[4] = lon.first
-    originalParts[5] = lon.second
 
-    if (header.endsWith("GGA") && originalParts.size > 9) {
-        originalParts[6] = "1"
-        originalParts[7] = profile.satellites.toString().padStart(2, '0')
-        originalParts[8] = "%.1f".format(Locale.US, MOCK_HDOP)
-        originalParts[9] = "%.1f".format(Locale.US, profile.altitude)
-    }
-
-    if (header.endsWith("RMC") && originalParts.size > 8) {
-        originalParts[2] = "A"
-        originalParts[7] = "0.0"
-        originalParts[8] = "0.0"
+    when {
+        isGga -> {
+            if (originalParts.size <= 9) return nmea
+            originalParts[2] = lat.first
+            originalParts[3] = lat.second
+            originalParts[4] = lon.first
+            originalParts[5] = lon.second
+            originalParts[6] = "1"
+            originalParts[7] = profile.satellites.toString().padStart(2, '0')
+            originalParts[8] = "%.1f".format(Locale.US, MOCK_HDOP)
+            originalParts[9] = "%.1f".format(Locale.US, profile.altitude)
+        }
+        isRmc -> {
+            if (originalParts.size <= 8) return nmea
+            originalParts[2] = "A"
+            originalParts[3] = lat.first
+            originalParts[4] = lat.second
+            originalParts[5] = lon.first
+            originalParts[6] = lon.second
+            originalParts[7] = "0.0"
+            originalParts[8] = "0.0"
+        }
     }
 
     return withChecksum(originalParts.joinToString(","))

@@ -91,3 +91,30 @@ allow { system_server radio } tmpfs dir  { search getattr }
 allow { system_server radio } tmpfs file { read open getattr }
 allow { system_server radio hal_drm_widevine vendor_hal_drm_widevine hal_drm_default mediadrmserver } device dir  { search getattr }
 allow { system_server radio } device file { read open getattr }
+
+# ---------------------------------------------------------------------------
+# System-only native hook staging (/data/misc/arirang).
+#
+# system_server (uid 1000) and com.android.phone (uid 1001, radio domain) load
+# libarirang_system_hook.so directly via NativeSystemBridge instead of Zygisk,
+# so ordinary app processes are never entered. Executable hook code and
+# read-only config data use separate types; untrusted_app is never granted
+# access to either.
+type arirang_sys_hook_file file_type
+typeattribute arirang_sys_hook_file mlstrustedobject
+type arirang_sys_data_file file_type
+typeattribute arirang_sys_data_file mlstrustedobject
+
+allow { system_server radio } system_data_root_file dir { search getattr }
+allow { system_server radio } system_data_file dir { search getattr }
+allow { system_server radio } arirang_sys_hook_file dir { search getattr }
+allow { system_server radio } arirang_sys_hook_file file { read open getattr execute map }
+allow { system_server radio } arirang_sys_data_file file { read open getattr }
+allow { su init ksu } arirang_sys_hook_file dir { create search read getattr open write add_name remove_name setattr relabelfrom relabelto }
+allow { su init ksu } arirang_sys_hook_file file { create read write open getattr unlink rename setattr relabelfrom relabelto }
+allow { su init ksu } arirang_sys_data_file file { create read write open getattr unlink rename setattr relabelfrom relabelto }
+
+# NativeSystemBridge installs AArch64 inline branch trampolines (RW->RX mmap +
+# brief RWX code-page patch) directly inside system_server without Zygisk.
+# AOSP neverallows execmem on system_server, so grant it explicitly here.
+allow system_server self process execmem

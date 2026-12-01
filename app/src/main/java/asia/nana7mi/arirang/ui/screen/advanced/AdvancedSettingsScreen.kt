@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,8 +35,7 @@ internal fun AdvancedSettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val initial = remember { GlobalConfigPrefs.loadConfig(context) }
-    var restrictHotSwitching by remember { mutableStateOf(initial.restrictHotSwitching) }
+    var config by remember { mutableStateOf(GlobalConfigPrefs.loadConfig(context)) }
 
     LazyColumn(
         modifier = Modifier
@@ -71,16 +71,30 @@ internal fun AdvancedSettingsScreen(
                     title = stringResource(R.string.restrict_hot_switching_title),
                     summary = stringResource(R.string.restrict_hot_switching_summary),
                     icon = Icons.Default.Terminal,
-                    checked = restrictHotSwitching,
+                    checked = config.restrictHotSwitching,
                     onCheckedChange = { checked ->
-                        if (
-                            GlobalConfigPrefs.saveConfig(
-                                context,
-                                GlobalConfigPrefs.Config(restrictHotSwitching = checked)
-                            )
-                        ) {
-                            restrictHotSwitching = checked
+                        val updated = config.copy(restrictHotSwitching = checked)
+                        if (GlobalConfigPrefs.saveConfig(context, updated)) {
+                            config = updated
                             Toast.makeText(context, R.string.save_success, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+                SettingCardWithSwitch(
+                    title = stringResource(R.string.per_app_time_zone_title),
+                    summary = stringResource(R.string.per_app_time_zone_summary),
+                    supportingNote = stringResource(R.string.per_app_time_zone_limitations),
+                    icon = Icons.Default.Schedule,
+                    checked = config.perAppTimeZoneEnabled,
+                    onCheckedChange = { checked ->
+                        val updated = config.copy(perAppTimeZoneEnabled = checked)
+                        if (GlobalConfigPrefs.saveConfig(context, updated)) {
+                            config = updated
+                            Toast.makeText(
+                                context,
+                                R.string.per_app_time_zone_saved_reboot,
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 )

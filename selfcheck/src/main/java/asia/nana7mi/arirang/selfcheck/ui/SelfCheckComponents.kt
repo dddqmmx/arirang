@@ -870,8 +870,9 @@ fun ExportSectionsDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<Check>) -> Unit,
 ) {
-    val checkedStates = remember(sections) {
-        mutableStateListOf<Boolean>().apply { repeat(sections.size) { add(true) } }
+    val sectionKeys = remember(sections) { sections.map { it.check.javaClass.name } }
+    val checkedStates = remember(sectionKeys) {
+        mutableStateListOf<Boolean>().apply { repeat(sectionKeys.size) { add(true) } }
     }
 
     AlertDialog(

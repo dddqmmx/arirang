@@ -1,7 +1,9 @@
 package asia.nana7mi.arirang.hook.xposed
 
+import android.os.Process
 import asia.nana7mi.arirang.hook.api.HookPackageParam
 import asia.nana7mi.arirang.hook.api.HookRegistry
+import asia.nana7mi.arirang.hook.nativebridge.NativeSystemBridge
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
@@ -27,6 +29,10 @@ class ArirangModule : XposedModule() {
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
         super.onSystemServerStarting(param)
         HookBridge.init(this)
+        NativeSystemBridge.installIfNeeded(
+            isSystemServer = true,
+            classLoader = param.classLoader
+        )
         registry.dispatch(
             HookPackageParam(
                 packageName = "android",
@@ -39,6 +45,12 @@ class ArirangModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         super.onPackageReady(param)
         HookBridge.init(this)
+        if (param.packageName == "com.android.phone" && Process.myUid() == Process.PHONE_UID) {
+            NativeSystemBridge.installIfNeeded(
+                isSystemServer = false,
+                classLoader = param.classLoader
+            )
+        }
         registry.dispatch(
             HookPackageParam(
                 packageName = param.packageName,

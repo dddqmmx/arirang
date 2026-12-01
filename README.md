@@ -23,9 +23,9 @@ The goal of this design is to:
 
 ## 🔌 Native Submodule (Beta)
 
-Arirang provides a native Zygisk extension module named `arirang-submodule`.
+Arirang provides a native companion module named `arirang-submodule`.
 
-This submodule complements the LSPosed module by providing lower-level native implementations (such as `SystemProperties` and `MediaDrm` handling) where Java-layer hooks are insufficient or unavailable. It operates with minimal in-app residency and unloads immediately after process specialization.
+This submodule complements the LSPosed module by providing lower-level native implementations (`SensorService`, `SystemProperties`, and `MediaDrm` handling) where Java-layer hooks are insufficient or unavailable. By default, all native hooks run strictly inside system-provider processes (`system_server`, `com.android.phone`, and the Widevine HAL) with **zero Zygisk loading into ordinary app processes**. An optional Zygisk library is only activated if you explicitly enable **Per-App Time Zone** in Advanced Settings.
 
 👉 *See [docs/submodule.md](docs/submodule.md) for full architectural details.*
 
@@ -87,8 +87,8 @@ This project does **not** prohibit the use of AI-generated code. During early pr
 - [**VPN Status Masking**](docs/features.md#vpn-status-masking) **(Experimental)**  
   Hide VPN transport, tunnel interfaces (in LinkProperties), always-on VPN, and HTTP proxy state in system_server.
 
-- [**Language & Time Zone Masking**](docs/features.md#language--time-zone-masking) **(Experimental / Imperfect)**  
-  Configure per-app language tags and default time zone via property CoW remapping. *Note: Subject to sandbox and raw-syscall limitations, see details.*
+- [**Language & Time Zone Masking**](docs/features.md#language--time-zone-masking) **(Experimental / Opt-in Time Zone)**  
+  Configure per-app language tags via `LocaleManagerService` in `system_server`. Per-app time zone masking is **off by default** and hidden until explicitly enabled in **Advanced Settings**, as it requires opt-in Zygisk property CoW remapping on app launch. *See details for technical limitations.*
 
 - [**Hook Log Controls**](docs/features.md#hook-log-controls) **(Available)**  
   Enable or disable LSPosed log output per hook module.
@@ -101,7 +101,7 @@ This project does **not** prohibit the use of AI-generated code. During early pr
 - **LSPosed** or compatible Xposed framework
 - Android 15 or later (Android 16 recommended)
 - Magisk, KernelSU / KernelSU Next, or APatch (required for native submodule)
-- Zygisk (required for native submodule)
+- Zygisk (optional; required **only** if you enable Per-App Time Zone in Advanced Settings)
 
 ---
 

@@ -10,6 +10,7 @@ namespace {
 Config timezone_config() {
     Config config;
     config.enabled = true;
+    config.per_app_time_zone_enabled = true;
     config.system_setting_enabled = true;
     config.time_zone_global = "Asia/Shanghai";
     config.time_zone_by_package = {
@@ -43,6 +44,11 @@ ARIRANG_TEST(timezone_policy_empty_entry_is_an_explicit_exemption) {
 ARIRANG_TEST(timezone_policy_global_feature_flag_gates_everything) {
     Config config = timezone_config();
     config.system_setting_enabled = false;
+    EXPECT_EQ(resolve_timezone_for_package(config, "com.example.override"), std::string(""));
+    EXPECT_EQ(resolve_timezone_for_package(config, "com.example.other"), std::string(""));
+
+    config = timezone_config();
+    config.per_app_time_zone_enabled = false;
     EXPECT_EQ(resolve_timezone_for_package(config, "com.example.override"), std::string(""));
     EXPECT_EQ(resolve_timezone_for_package(config, "com.example.other"), std::string(""));
 

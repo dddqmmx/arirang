@@ -17,6 +17,7 @@ const char *const kFullConfig = R"({
     "gsfId": "gsf-value",
     "widevineDrmId": "00112233445566778899aabbccddeeff",
     "serial": "SN0000000001",
+    "perAppTimeZoneEnabled": true,
     "systemSettingEnabled": true,
     "timeZoneGlobal": "Asia/Shanghai",
     "timeZoneByPackage": {"com.example.app": "America/New_York"},
@@ -66,6 +67,7 @@ ARIRANG_TEST(companion_response_untrusted_peers_still_get_the_timezone_view) {
     EXPECT_TRUE(contains(response.bytes, "America/New_York"));
     EXPECT_TRUE(contains(response.bytes, "com.example.app"));
     EXPECT_TRUE(contains(response.bytes, "\"enabled\":true"));
+    EXPECT_TRUE(contains(response.bytes, "\"perAppTimeZoneEnabled\":true"));
     EXPECT_TRUE(contains(response.bytes, "\"systemSettingConfigVersion\":7"));
 }
 

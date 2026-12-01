@@ -5,15 +5,18 @@ import asia.nana7mi.arirang.data.status.BootIdentity
 import asia.nana7mi.arirang.data.status.AtomicDocumentWrite
 import asia.nana7mi.arirang.data.status.ComponentStatus
 import asia.nana7mi.arirang.data.status.StatusComponents
+import asia.nana7mi.arirang.data.status.StatusConfigInfo
 import asia.nana7mi.arirang.data.status.StatusLayer
 import asia.nana7mi.arirang.data.status.StatusPaths
 import asia.nana7mi.arirang.hook.api.HookModule
 import asia.nana7mi.arirang.hook.api.HookPackageParam
+import asia.nana7mi.arirang.hook.config.Configs
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
 import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Publishes one process's hook-install results.
@@ -33,7 +36,7 @@ import java.util.concurrent.Executors
  */
 object StatusReporter {
 
-    private val executor = Executors.newSingleThreadExecutor { task ->
+    private val executor = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "ArirangStatusReport").apply { isDaemon = true }
     }
 
@@ -42,6 +45,7 @@ object StatusReporter {
     private val latestLocal = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var connectionRegistered = false
     private var lateListenerRegistered = false
+    private var configListenerRegistered = false
 
     /**
      * Accumulated hook-install state per producer.
@@ -100,13 +104,30 @@ object StatusReporter {
             if (!isLocalApp && !connectionRegistered) {
                 connectionRegistered = true
                 ArirangClient.addConnectionListener {
-                    executor.execute { republishRemoteProducers() }
+                    executor.execute {
+                        Configs.refreshAll()
+                        republishRemoteProducers()
+                    }
+                    executor.schedule(
+                        {
+                            Configs.refreshAll()
+                            republishRemoteProducers()
+                        },
+                        500L,
+                        TimeUnit.MILLISECONDS
+                    )
                 }
             }
             if (!lateListenerRegistered) {
                 lateListenerRegistered = true
                 HookStatusRecorder.setLateInstallListener { _ ->
                     republishLate()
+                }
+            }
+            if (!configListenerRegistered) {
+                configListenerRegistered = true
+                Configs.setStatusListener { configId ->
+                    republishForConfig(configId)
                 }
             }
             state.snapshot()
@@ -141,6 +162,20 @@ object StatusReporter {
                 }
             }
             updatedSnapshots.forEach(::sendSnapshot)
+        }
+    }
+
+    private fun republishForConfig(configId: String) {
+        executor.execute {
+            val snapshots = synchronized(producers) {
+                producers.values.mapNotNull { state ->
+                    val matches = state.installs.values.any { (module, _) ->
+                        StatusProducers.featureFor(module) == configId
+                    }
+                    if (matches) state.snapshot() else null
+                }
+            }
+            snapshots.forEach(::sendSnapshot)
         }
     }
 
@@ -253,13 +288,30 @@ object StatusReporter {
         }
     }
 
-    private fun buildDocument(
+    internal fun buildDocument(
         producer: String,
         processName: String,
-        installs: Map<HookModule, HookStatusRecorder.Install>
+        installs: Map<HookModule, HookStatusRecorder.Install>,
+        configInfo: StatusConfigInfo? = null,
+        pid: Int = android.os.Process.myPid(),
+        uid: Int = android.os.Process.myUid(),
+        generatedAt: Long = System.currentTimeMillis()
     ): String? = runCatching {
         val components = buildComponents(installs)
         if (components.isEmpty()) return@runCatching null
+
+        val resolvedConfig = configInfo ?: Configs.buildConfigInfo(components.map { it.feature })
+        val configJson = JSONObject()
+            .put("source", resolvedConfig.source)
+            .put("error", resolvedConfig.error)
+            .put("documentVersion", resolvedConfig.documentVersion)
+        if (resolvedConfig.sections.isNotEmpty()) {
+            val sectionsJson = JSONObject()
+            resolvedConfig.sections.forEach { (section, version) ->
+                sectionsJson.put(section, version)
+            }
+            configJson.put("sections", sectionsJson)
+        }
 
         val root = JSONObject()
             .put("schema", 1)
@@ -274,20 +326,14 @@ object StatusReporter {
             .put(
                 "process",
                 JSONObject()
-                    .put("pid", android.os.Process.myPid())
-                    .put("uid", android.os.Process.myUid())
+                    .put("pid", pid)
+                    .put("uid", uid)
                     .put("name", processName)
                     .put("role", producer)
             )
             .put("moduleVersion", BuildConfig.VERSION_NAME)
-            .put("generatedAt", System.currentTimeMillis())
-            .put(
-                "config",
-                JSONObject()
-                    .put("source", "remote-prefs")
-                    .put("error", "none")
-                    .put("documentVersion", 0L)
-            )
+            .put("generatedAt", generatedAt)
+            .put("config", configJson)
         val array = org.json.JSONArray()
         components.forEach { component ->
             array.put(

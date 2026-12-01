@@ -27,6 +27,7 @@ class FuckGms : BaseHookModule(targetPackages = setOf(GMS_PACKAGE)) {
         ) {
             return
         }
+        UniqueIdentifierConfig.store
         Targets.onApplicationContext { context ->
             ArirangClient.autoBindCurrentUser(context)
         }

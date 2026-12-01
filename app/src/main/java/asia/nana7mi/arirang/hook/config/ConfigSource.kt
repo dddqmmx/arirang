@@ -163,6 +163,7 @@ internal object Arbitrations {
         listOf(
             usable.dropLast(1).reversed().fold(base) { merged, top ->
                 ConfigValues.of(merged.asMap() + top.asMap())
+                    .withSource(top.sourceId.ifEmpty { merged.sourceId })
             }
         )
     }

@@ -26,6 +26,7 @@ class FuckSettingsProvider : BaseHookModule(targetPackages = setOf("com.android.
         return true
     }
     override fun onHook(param: HookPackageParam) {
+        UniqueIdentifierConfig.store
         val classLoader = param.classLoader
 
         HookLog.i(HookLog.Module.SETTINGS, "Installing settings hook for ${param.packageName}")

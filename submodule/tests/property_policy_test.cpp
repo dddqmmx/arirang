@@ -145,6 +145,17 @@ ARIRANG_TEST(property_policy_reports_a_loaded_sim) {
     const Config config = device_config();
     // A spoofed operator alongside "state=ABSENT" would be an obvious tell.
     EXPECT_EQ(lookup(config, "gsm.sim.state"), std::string("LOADED,LOADED"));
+
+    // Once SIM overrides are cleared (SIM spoofing disabled or hideSim enabled),
+    // gsm.sim.state must stop being forced to LOADED,LOADED.
+    Config sim_disabled = device_config();
+    sim_disabled.gsm_sim_operator_iso_country.clear();
+    sim_disabled.gsm_operator_iso_country.clear();
+    sim_disabled.gsm_sim_operator_numeric.clear();
+    sim_disabled.gsm_operator_numeric.clear();
+    sim_disabled.gsm_sim_operator_alpha.clear();
+    sim_disabled.gsm_operator_alpha.clear();
+    EXPECT_EQ(lookup(sim_disabled, "gsm.sim.state"), std::string(""));
 }
 
 ARIRANG_TEST(property_policy_master_switch_short_circuits_every_section) {

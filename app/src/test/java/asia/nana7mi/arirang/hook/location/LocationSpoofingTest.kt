@@ -28,6 +28,41 @@ class LocationSpoofingTest {
     }
 
     @Test
+    fun `spoofNmea rewrites RMC fields in standard NMEA order without column shift`() {
+        val raw = "\$GPRMC,123519,V,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A"
+        val rewritten = spoofNmea(raw, tokyoProfile)
+
+        val parts = rewritten.substringBefore('*').split(',')
+        assertEquals("\$GPRMC", parts[0])
+        assertEquals("123519", parts[1])
+        assertEquals("A", parts[2])
+        assertEquals("3540.5720", parts[3])
+        assertEquals("N", parts[4])
+        assertEquals("13939.0180", parts[5])
+        assertEquals("E", parts[6])
+        assertEquals("0.0", parts[7])
+        assertEquals("0.0", parts[8])
+        assertEquals("230394", parts[9])
+        assertChecksumValid(rewritten)
+    }
+
+    @Test
+    fun `spoofNmeaBuffer rewrites GNRMC in place and preserves trailing CRLF`() {
+        val raw = "\$GNRMC,081530.00,A,4807.038,N,01131.000,E,1.2,45.0,301126,,,A*7E\r\n"
+        val buffer = ByteArray(256)
+        val rawBytes = raw.toByteArray(Charsets.US_ASCII)
+        System.arraycopy(rawBytes, 0, buffer, 0, rawBytes.size)
+
+        val newLength = spoofNmeaBuffer(buffer, rawBytes.size, tokyoProfile)
+        val decoded = String(buffer, 0, newLength, Charsets.US_ASCII)
+
+        assertTrue(decoded.endsWith("\r\n"))
+        val sentence = decoded.trimEnd('\r', '\n')
+        assertTrue(sentence.startsWith("\$GNRMC,081530.00,A,3540.5720,N,13939.0180,E,0.0,0.0,301126,"))
+        assertChecksumValid(sentence)
+    }
+
+    @Test
     fun `spoofNmeaBuffer rewrites GGA in place and preserves trailing CRLF`() {
         val raw = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"
         val buffer = ByteArray(256)

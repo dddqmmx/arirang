@@ -37,6 +37,7 @@ class FuckAppLocale : BaseHookModule(matchSystem = true) {
 
 
     override fun onHook(param: HookPackageParam) {
+        SystemSettingConfig.store
         val classLoader = param.classLoader
         var installed = 0
 

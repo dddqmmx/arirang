@@ -22,4 +22,10 @@ struct ResolvedSymbol {
 std::vector<ResolvedSymbol> resolve_symbols_by_substring(const char *library_path,
                                                          const char *substring);
 
+// Walk the already-loaded shared objects via dl_iterate_phdr and return the
+// address of the exact function symbol `symbol_name` in `library_path` (by full
+// path or basename), or nullptr if not found. Works across isolated Android
+// linker namespaces where dlopen() on private platform libraries is refused.
+void *resolve_symbol_exact(const char *library_path, const char *symbol_name);
+
 } // namespace arirang

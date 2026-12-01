@@ -19,6 +19,7 @@ MODDIR=$(CDPATH= cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || {
 }
 . "$MODDIR/lib/common.sh"
 . "$MODDIR/lib/status.sh"
+. "$MODDIR/lib/system_hook.sh"
 
 LOG_TAG="arirang_service"
 PIDOF=""
@@ -386,13 +387,14 @@ ARIRANG_HAL_EOF
         arirang_status_add unique_identifier drm_stage failed "injector-$INJECTOR_EXIT"
     fi
     arirang_status_publish service shell-service.json disk none || :
+    # Wait on the tmpfs spool (fresh every boot) rather than the persistent app
+    # status directory, which still holds prior-boot files at i = 0.
     i=0
     while [ "$i" -lt 15 ]; do
         arirang_status_relay
-        if [ -n "$ARIRANG_STATUS_APP_DIR" ] &&
-            [ -f "$ARIRANG_STATUS_APP_DIR/native-system_server.json" ] &&
-            [ -f "$ARIRANG_STATUS_APP_DIR/native-phone.json" ] &&
-            [ -f "$ARIRANG_STATUS_APP_DIR/drm-hook.json" ]; then
+        if [ -f "$ARIRANG_STATUS_SPOOL/system_server/status.json" ] &&
+            [ -f "$ARIRANG_STATUS_SPOOL/phone/status.json" ] &&
+            [ -f "$ARIRANG_STATUS_SPOOL/drm/status.json" ]; then
             break
         fi
         sleep 1
@@ -410,18 +412,28 @@ ARIRANG_HAL_EOF
 }
 
 # ----- foreground entry ---------------------------------------------------
+# Refresh staged config.json post-unlock if DE storage was unavailable during
+# post-fs-data, and relay any already-published native spool documents even if
+# DRM injection exits early below.
+if resolve_config_path && [ -d "$ARIRANG_SYS_HOOK_DIR" ]; then
+    arirang_system_hook_sync_config || :
+fi
+
 if ! ensure_injector; then
     log -p e -t "$LOG_TAG" "injector failed ownership or file checks"
+    arirang_status_relay || :
     exit 1
 fi
 if ! arirang_is_root_dir_with_mode "$LANDING_DIR" 750 ||
     ! arirang_has_data_context "$LANDING_DIR"; then
     log -p e -t "$LOG_TAG" "staging directory failed ownership, mode, or label checks"
+    arirang_status_relay || :
     exit 1
 fi
 PIDOF=$(arirang_find_trusted_tool pidof) || PIDOF=""
 if [ -z "$PIDOF" ]; then
     log -p e -t "$LOG_TAG" "trusted pidof executable not found"
+    arirang_status_relay || :
     exit 1
 fi
 
@@ -435,6 +447,7 @@ while [ "$i" -lt 20 ]; do
 done
 if [ -z "$BIND_TARGET" ]; then
     log -p e -t "$LOG_TAG" "bind path missing or failed verification; aborting injection"
+    arirang_status_relay || :
     exit 1
 fi
 
@@ -452,6 +465,7 @@ for hal_check in \
 done
 if [ "$already" -eq 1 ]; then
     log -p i -t "$LOG_TAG" "hook already mapped in Widevine HAL; nothing to do"
+    arirang_status_relay || :
     exit 0
 fi
 

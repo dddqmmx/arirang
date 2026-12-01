@@ -15,7 +15,9 @@ constexpr size_t kMaxTimezoneIdLength = 64;
 
 std::string resolve_timezone_for_package(const Config &config,
                                          const std::string &package_name) {
-    if (!config.enabled || !config.system_setting_enabled) return {};
+    if (!config.enabled || !config.per_app_time_zone_enabled || !config.system_setting_enabled) {
+        return {};
+    }
 
     const auto it = config.time_zone_by_package.find(package_name);
     if (it != config.time_zone_by_package.end()) return it->second;

@@ -191,6 +191,7 @@ void read_reporting_versions(const Json &j, Config &config) {
 }
 
 void read_time_zones(const Json &j, Config &config) {
+    read_bool(j, "perAppTimeZoneEnabled", config.per_app_time_zone_enabled);
     read_bool(j, "systemSettingEnabled", config.system_setting_enabled);
     read_string(j, "timeZoneGlobal", config.time_zone_global,
                 ConfigLimits::kMaxRuleStringBytes);

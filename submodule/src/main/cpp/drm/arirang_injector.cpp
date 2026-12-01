@@ -7,14 +7,13 @@
 // Algorithm:
 //   1. ptrace(PTRACE_ATTACH, pid).
 //   2. Locate dlopen()/__loader_dlopen() in the target's address space by
-//      walking /proc/<pid>/maps to find linker, plus a local dlsym() of
-//      the same linker symbol to compute the local offset, then translate
-//      that offset into the remote linker's base.
-//   3. Save target registers, allocate a small scratch area inside an
-//      existing rw mapping in the target, write the path string there, set
+//      translating a local dlsym() offset into the same mapped object in
+//      /proc/<pid>/maps, with __loader_dlopen as a fallback.
+//   3. Save target registers, select a small scratch area inside the
+//      stopped thread's stack (or a fallback rw mapping), write the path, set
 //      up x0/x1/x30 to call dlopen(path, RTLD_NOW), then PTRACE_CONT.
-//   4. Catch the SIGSEGV from x30=0 to know the call returned; read x0 for
-//      the dlopen() return value.
+//   4. Wait for SIGSEGV at PC=0 from x30=0, forwarding asynchronous signals
+//      and rejecting other faults; read x0 for the dlopen() return value.
 //   5. Restore registers, PTRACE_DETACH.
 //
 // Every step from PTRACE_ATTACH onward is guarded by PtraceGuard: whatever
@@ -25,6 +24,7 @@
 // Errors are reported on stderr and propagated as non-zero exit codes.
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -44,21 +44,16 @@
 #include <vector>
 
 #include "json.hpp"
+#include "injector_policy.hpp"
 
 namespace {
 
-constexpr const char *kLinkerNames[] = {
-    "/system/bin/linker64",
-    "/apex/com.android.runtime/bin/linker64",
-    nullptr,
-};
-
-struct MapEntry {
-    uintptr_t start;
-    uintptr_t end;
-    char perms[5];
-    std::string path;
-};
+using arirang::injector::MapEntry;
+using arirang::injector::find_rw_scratch;
+using arirang::injector::is_fatal_fault_signal;
+using arirang::injector::is_remote_call_return;
+using arirang::injector::remote_resume_signal;
+using arirang::injector::select_stack_scratch;
 
 std::string read_file(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -149,64 +144,31 @@ bool read_pid_start_time(pid_t pid, long long *out) {
     return true;
 }
 
-const MapEntry *find_first_executable(const std::vector<MapEntry> &maps,
-                                       const char *substr) {
-    for (const auto &e : maps) {
-        if (e.path.find(substr) == std::string::npos) continue;
-        if (e.perms[2] != 'x') continue;
-        return &e;
-    }
-    return nullptr;
-}
-
 const char *map_path_basename(const std::string &path) {
     const size_t slash = path.find_last_of('/');
     return slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1;
 }
 
-bool is_private_rw(const MapEntry &e, size_t min_size) {
-    return e.perms[0] == 'r' && e.perms[1] == 'w' && e.perms[3] == 'p' &&
-           e.end > e.start && (e.end - e.start) >= min_size;
-}
-
-bool is_stack_mapping(const std::string &path) {
-    return path == "[stack]" || path.find("stack_and_tls") != std::string::npos;
-}
-
 // Returns 0 on failure (never a valid resolved symbol address). Only reads
-// local process info and the target's /proc/<pid>/maps; does not touch
+// local process info and the supplied snapshot of target mappings; does not touch
 // target registers or memory, so it is safe to call without any ptrace
 // cleanup obligations of its own.
-uintptr_t resolve_dlopen_in_target(pid_t pid) {
-    auto maps = read_maps(pid);
+uintptr_t resolve_symbol_in_target(const std::vector<MapEntry> &maps, const char *symbol_name) {
+    void *sym_addr = dlsym(RTLD_DEFAULT, symbol_name);
+    if (!sym_addr) return 0;
 
-    // Resolve the symbol in our own process first, then translate by offset
-    // into the target process. Android's linker is mapped at a different base
-    // per process, but the relative offset of dlopen inside the same linker
-    // image is stable.
-    void *sym_addr = dlsym(RTLD_DEFAULT, "dlopen");
-    if (!sym_addr) {
-        std::fprintf(stderr, "[arirang_injector] dlsym(RTLD_DEFAULT, dlopen) failed\n");
+    Dl_info info{};
+    if (!dladdr(sym_addr, &info) || info.dli_fname == nullptr || info.dli_fbase == nullptr) {
         return 0;
     }
 
-    Dl_info info;
-    if (!dladdr(sym_addr, &info)) {
-        std::fprintf(stderr, "[arirang_injector] dladdr failed for dlopen\n");
-        return 0;
-    }
-
-    uintptr_t local_base = reinterpret_cast<uintptr_t>(info.dli_fbase);
-    uintptr_t local_offset = reinterpret_cast<uintptr_t>(sym_addr) - local_base;
+    const uintptr_t local_base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+    const uintptr_t local_offset = reinterpret_cast<uintptr_t>(sym_addr) - local_base;
 
     const char *basename = std::strrchr(info.dli_fname, '/');
     basename = basename ? basename + 1 : info.dli_fname;
 
     const MapEntry *remote = nullptr;
-    // Prefer the same mapped object that supplied our local dlopen. On Android
-    // this is normally libdl.so or the runtime APEX linker. Compare exact
-    // basenames so similarly named libraries (e.g. libdl_android.so) cannot
-    // shadow the target. If that lookup fails, fall back to known linker paths.
     for (const auto &e : maps) {
         if (!e.path.empty() && std::strcmp(map_path_basename(e.path), basename) == 0) {
             if (!remote || e.start < remote->start) {
@@ -215,56 +177,31 @@ uintptr_t resolve_dlopen_in_target(pid_t pid) {
         }
     }
 
-    if (!remote) {
-        for (const char *const *name = kLinkerNames; *name != nullptr && !remote; ++name) {
-            remote = find_first_executable(maps, *name);
-        }
-        if (!remote) {
-            std::fprintf(stderr,
-                         "[arirang_injector] could not find module containing dlopen in target maps\n");
-            return 0;
-        }
-    }
+    if (!remote) return 0;
 
-    uintptr_t remote_sym = remote->start + local_offset;
-
+    const uintptr_t remote_sym = remote->start + local_offset;
     std::fprintf(stderr,
-                 "[arirang_injector] resolved dlopen @ local=%p (base=0x%lx) "
+                 "[arirang_injector] resolved %s (%s) @ local=%p (base=0x%lx) "
                  "remote=0x%lx (base=0x%lx)\n",
-                 sym_addr, (unsigned long)local_base,
+                 symbol_name, basename, sym_addr, (unsigned long)local_base,
                  (unsigned long)remote_sym, (unsigned long)remote->start);
     return remote_sym;
 }
 
-// Requires every candidate region to hold at least path_len + 0x100 bytes so
-// the caller's `end - 0x100 - path_len` computation can never underflow,
-// regardless of which branch below selects the region.
-const MapEntry *find_rw_scratch(const std::vector<MapEntry> &maps, size_t path_len) {
-    const size_t floor = path_len + 0x100;
-    const size_t fallback_floor = floor > 4096 ? floor : 4096;
-
-    // Reuse existing private writable memory instead of making a remote mmap
-    // call. Prefer Scudo primary regions (Android 11-17) or libc_malloc.
-    for (const auto &e : maps) {
-        if (!is_private_rw(e, floor)) continue;
-        if (e.path.find("[anon:scudo:primary]") != std::string::npos ||
-            e.path.find("[anon:libc_malloc]") != std::string::npos) {
-            return &e;
-        }
+uintptr_t resolve_dlopen_in_target(const std::vector<MapEntry> &maps) {
+    // Resolve the symbol in our own process first, then translate by offset
+    // into the same mapped object in the target process. Never mix an offset
+    // computed against libdl.so with a linker64 base address; if libdl.so is
+    // absent in the target, resolve __loader_dlopen directly in the linker.
+    uintptr_t remote_sym = resolve_symbol_in_target(maps, "dlopen");
+    if (remote_sym == 0) {
+        remote_sym = resolve_symbol_in_target(maps, "__loader_dlopen");
     }
-    // Fallback 1: any sufficiently large unnamed private anonymous rw-p region.
-    for (const auto &e : maps) {
-        if (is_private_rw(e, fallback_floor) && e.path.empty()) {
-            return &e;
-        }
+    if (remote_sym == 0) {
+        std::fprintf(stderr,
+                     "[arirang_injector] could not resolve dlopen/__loader_dlopen in target maps\n");
     }
-    // Fallback 2: any private rw-p region that is not a thread stack/TLS map.
-    for (const auto &e : maps) {
-        if (is_private_rw(e, fallback_floor) && !is_stack_mapping(e.path)) {
-            return &e;
-        }
-    }
-    return nullptr;
+    return remote_sym;
 }
 
 bool ptrace_write_memory(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
@@ -283,7 +220,7 @@ bool ptrace_read_memory(pid_t pid, uintptr_t addr, void *buf, size_t len) {
 
 enum class WaitOutcome { kStopped, kExited, kWaitFailed };
 
-WaitOutcome wait_for_stop(pid_t pid) {
+WaitOutcome wait_for_stop(pid_t pid, int *stop_sig = nullptr) {
     int status = 0;
     while (true) {
         pid_t w = waitpid(pid, &status, __WALL);
@@ -291,19 +228,24 @@ WaitOutcome wait_for_stop(pid_t pid) {
             if (errno == EINTR) continue;
             return WaitOutcome::kWaitFailed;
         }
-        if (WIFSTOPPED(status)) return WaitOutcome::kStopped;
+        if (WIFSTOPPED(status)) {
+            if (stop_sig != nullptr) *stop_sig = WSTOPSIG(status);
+            return WaitOutcome::kStopped;
+        }
         if (WIFEXITED(status) || WIFSIGNALED(status)) return WaitOutcome::kExited;
     }
 }
 
 bool get_regs(pid_t pid, user_regs_struct *regs) {
     iovec iov{regs, sizeof(*regs)};
-    return ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov) >= 0;
+    return ptrace(PTRACE_GETREGSET, pid,
+                  reinterpret_cast<void *>(static_cast<uintptr_t>(NT_PRSTATUS)), &iov) >= 0;
 }
 
 bool set_regs(pid_t pid, user_regs_struct *regs) {
     iovec iov{regs, sizeof(*regs)};
-    return ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov) >= 0;
+    return ptrace(PTRACE_SETREGSET, pid,
+                  reinterpret_cast<void *>(static_cast<uintptr_t>(NT_PRSTATUS)), &iov) >= 0;
 }
 
 // Restores whatever register/scratch-memory state has been recorded so far
@@ -329,9 +271,10 @@ public:
         }
         if (regs_saved_) {
             iovec iov{&saved_regs_, sizeof(saved_regs_)};
-            ptrace(PTRACE_SETREGSET, pid_, NT_PRSTATUS, &iov);
+            ptrace(PTRACE_SETREGSET, pid_,
+                   reinterpret_cast<void *>(static_cast<uintptr_t>(NT_PRSTATUS)), &iov);
         }
-        ptrace(PTRACE_DETACH, pid_, 0, 0);
+        ptrace(PTRACE_DETACH, pid_, nullptr, nullptr);
     }
 
     void mark_attached() { attached_ = true; }
@@ -358,7 +301,7 @@ private:
 };
 
 int do_inject(pid_t pid, const char *so_path, const long long *expected_start_time) {
-    if (ptrace(PTRACE_ATTACH, pid, 0, 0) < 0) {
+    if (ptrace(PTRACE_ATTACH, pid, nullptr, nullptr) < 0) {
         std::fprintf(stderr, "[arirang_injector] PTRACE_ATTACH: %s\n", std::strerror(errno));
         return 2;
     }
@@ -399,20 +342,24 @@ int do_inject(pid_t pid, const char *so_path, const long long *expected_start_ti
     }
     guard.save_regs(saved);
 
-    auto maps = read_maps(pid);
-    const size_t path_len = std::strlen(so_path) + 1;
-    const MapEntry *scratch = find_rw_scratch(maps, path_len);
-    if (scratch == nullptr) {
-        std::fprintf(stderr, "[arirang_injector] could not find rw scratch region in target\n");
+    const auto maps = read_maps(pid);
+    const uintptr_t dlopen_addr = resolve_dlopen_in_target(maps);
+    if (dlopen_addr == 0) {
+        std::fprintf(stderr, "[arirang_injector] failed to resolve dlopen in target\n");
         return 2;
     }
-    // Use the END of the rw region (minus a buffer) for our string. Less
-    // likely to collide with active allocations. find_rw_scratch() already
-    // guarantees the region is large enough that this cannot underflow.
-    const uintptr_t string_addr = scratch->end - 0x100 - path_len;
-    if (string_addr < scratch->start) {
-        std::fprintf(stderr, "[arirang_injector] scratch region too small\n");
-        return 2;
+
+    const size_t path_len = std::strlen(so_path) + 1;
+    uintptr_t string_addr = 0;
+    uintptr_t call_sp = saved.sp;
+    if (!select_stack_scratch(maps, saved.sp, path_len, &string_addr, &call_sp)) {
+        const MapEntry *scratch = find_rw_scratch(maps, path_len);
+        if (scratch == nullptr) {
+            std::fprintf(stderr, "[arirang_injector] could not find rw scratch region in target\n");
+            return 2;
+        }
+        // find_rw_scratch() guarantees space for the path and this buffer.
+        string_addr = scratch->end - 0x100 - path_len;
     }
 
     // Save original bytes so we can restore them after the call.
@@ -421,15 +368,10 @@ int do_inject(pid_t pid, const char *so_path, const long long *expected_start_ti
         std::fprintf(stderr, "[arirang_injector] process_vm_readv: %s\n", std::strerror(errno));
         return 2;
     }
+    // Register cleanup before writing, so even a partial write is restored.
+    guard.save_scratch(string_addr, std::move(saved_bytes));
     if (!ptrace_write_memory(pid, string_addr, so_path, path_len)) {
         std::fprintf(stderr, "[arirang_injector] process_vm_writev: %s\n", std::strerror(errno));
-        return 2;
-    }
-    guard.save_scratch(string_addr, saved_bytes);
-
-    const uintptr_t dlopen_addr = resolve_dlopen_in_target(pid);
-    if (dlopen_addr == 0) {
-        std::fprintf(stderr, "[arirang_injector] failed to resolve dlopen in target\n");
         return 2;
     }
 
@@ -446,7 +388,7 @@ int do_inject(pid_t pid, const char *so_path, const long long *expected_start_ti
     // on BTI if the tracee was stopped right after an indirect branch.
     regs.pstate &= ~(static_cast<uint64_t>(0x3) << 10);
     // Realign SP to 16 bytes (AArch64 ABI requirement).
-    regs.sp &= ~static_cast<uint64_t>(0xF);
+    regs.sp = call_sp & ~static_cast<uint64_t>(0xF);
 
     if (!set_regs(pid, &regs)) {
         std::fprintf(stderr, "[arirang_injector] PTRACE_SETREGSET: %s\n", std::strerror(errno));
@@ -456,26 +398,53 @@ int do_inject(pid_t pid, const char *so_path, const long long *expected_start_ti
     // We do not plant a breakpoint instruction. LR=0 makes the remote call
     // fault after dlopen returns, which gives us a reliable stop point while
     // leaving target code pages untouched.
-    if (ptrace(PTRACE_CONT, pid, 0, 0) < 0) {
+    if (ptrace(PTRACE_CONT, pid, nullptr, nullptr) < 0) {
         std::fprintf(stderr, "[arirang_injector] PTRACE_CONT: %s\n", std::strerror(errno));
         return 2;
     }
 
-    const WaitOutcome call_wait = wait_for_stop(pid);
-    if (call_wait == WaitOutcome::kExited) {
-        std::fprintf(stderr, "[arirang_injector] target died during remote call\n");
-        return 3;
-    }
-    if (call_wait == WaitOutcome::kWaitFailed) {
-        std::fprintf(stderr, "[arirang_injector] waitpid: %s\n", std::strerror(errno));
-        return 2;
-    }
-
     user_regs_struct after{};
-    if (!get_regs(pid, &after)) {
-        std::fprintf(stderr, "[arirang_injector] PTRACE_GETREGSET (post-call): %s\n",
-                     std::strerror(errno));
-        return 2;
+    constexpr int kMaxCallStops = 64;
+    bool call_returned = false;
+    for (int i = 0; i < kMaxCallStops; ++i) {
+        int stop_sig = 0;
+        const WaitOutcome call_wait = wait_for_stop(pid, &stop_sig);
+        if (call_wait == WaitOutcome::kExited) {
+            std::fprintf(stderr, "[arirang_injector] target died during remote call\n");
+            return 3;
+        }
+        if (call_wait == WaitOutcome::kWaitFailed) {
+            std::fprintf(stderr, "[arirang_injector] waitpid: %s\n", std::strerror(errno));
+            return 2;
+        }
+        if (!get_regs(pid, &after)) {
+            std::fprintf(stderr, "[arirang_injector] PTRACE_GETREGSET (post-call): %s\n",
+                         std::strerror(errno));
+            return 2;
+        }
+        if (is_remote_call_return(stop_sig, after.pc)) {
+            call_returned = true;
+            break;
+        }
+        if (is_fatal_fault_signal(stop_sig)) {
+            std::fprintf(stderr,
+                         "[arirang_injector] remote call fault: signal=%d pc=0x%llx\n",
+                         stop_sig, (unsigned long long)after.pc);
+            return 5;
+        }
+        // Leave the tracee stopped at the limit so PtraceGuard can restore it.
+        if (i + 1 == kMaxCallStops) break;
+        const int resume_sig = remote_resume_signal(stop_sig);
+        if (ptrace(PTRACE_CONT, pid, nullptr,
+                   reinterpret_cast<void *>(static_cast<uintptr_t>(resume_sig))) < 0) {
+            std::fprintf(stderr, "[arirang_injector] PTRACE_CONT: %s\n", std::strerror(errno));
+            return 2;
+        }
+    }
+    if (!call_returned) {
+        std::fprintf(stderr, "[arirang_injector] remote call exceeded %d stops (pc=0x%llx)\n",
+                     kMaxCallStops, (unsigned long long)after.pc);
+        return 5;
     }
     const uintptr_t dl_result = static_cast<uintptr_t>(after.regs[0]);
     std::fprintf(stderr, "[arirang_injector] dlopen returned 0x%lx (pc=0x%llx)\n",

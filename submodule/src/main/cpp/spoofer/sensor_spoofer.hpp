@@ -1,9 +1,9 @@
 #pragma once
 
 #include "config.hpp"
-#include "zygisk.hpp"
 
 #include <cstdint>
+#include <jni.h>
 
 namespace arirang {
 
@@ -33,9 +33,7 @@ struct SensorSpooferResult {
 };
 
 // Install SensorService::getSensorList hooks in system_server.
-// Should only be called from postServerSpecialize.
 SensorSpooferResult install_sensor_spoofer(
-    zygisk::Api *api,
     JNIEnv *env,
     const Config &config,
     bool should_spoof_system_server

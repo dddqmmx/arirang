@@ -39,6 +39,7 @@ class FuckBluetooth : BaseHookModule(
     override fun isEnabled(): Boolean = currentConfig().enabled
 
     override fun onHook(param: HookPackageParam) {
+        BluetoothConfig.store
         runCatching {
             HookLog.i(
                 HookLog.Module.BLUETOOTH,

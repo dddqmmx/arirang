@@ -68,6 +68,11 @@ class SelfCheckActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        savedInstanceState?.getStringArrayList(STATE_PENDING_EXPORT_CHECKS)?.let { savedNames ->
+            val byName = viewModel.state.value.sections.associate { it.check.javaClass.name to it.check }
+            pendingExport = savedNames.mapNotNull(byName::get)
+        }
+
         if (returnObservations && (callingPackage != BuildConfig.TARGET_PACKAGE_NAME ||
                 intent.getStringExtra(SelfCheckContract.EXTRA_REQUEST_ID).isNullOrBlank())
         ) {
@@ -104,6 +109,16 @@ class SelfCheckActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (pendingExport.isNotEmpty()) {
+            outState.putStringArrayList(
+                STATE_PENDING_EXPORT_CHECKS,
+                ArrayList(pendingExport.map { it.javaClass.name })
+            )
         }
     }
 
@@ -180,5 +195,9 @@ class SelfCheckActivity : ComponentActivity() {
                 ).show()
             }
         }
+    }
+
+    private companion object {
+        private const val STATE_PENDING_EXPORT_CHECKS = "pending_export_checks"
     }
 }

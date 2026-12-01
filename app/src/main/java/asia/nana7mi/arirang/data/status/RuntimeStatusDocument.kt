@@ -31,7 +31,9 @@ data class ProducerReport(
     val bootFromKernel: Boolean,
     val generatedAt: Long,
     val config: StatusConfigInfo,
-    val components: List<ComponentStatus>
+    val components: List<ComponentStatus>,
+    val pid: Int = 0,
+    val moduleVersion: String = ""
 )
 
 /**
@@ -107,6 +109,10 @@ object RuntimeStatusDocument {
             }
         }
 
+        val process = root.optJSONObject("process")
+        val pid = process?.optInt("pid", 0) ?: 0
+        val moduleVersion = root.optString("moduleVersion", "").trim()
+
         return ProducerReport(
             producer = producer,
             layer = layer,
@@ -114,7 +120,9 @@ object RuntimeStatusDocument {
             bootFromKernel = bootFromKernel,
             generatedAt = root.optLong("generatedAt", 0L) ?: 0L,
             config = config,
-            components = components
+            components = components,
+            pid = pid,
+            moduleVersion = moduleVersion
         )
     }
 

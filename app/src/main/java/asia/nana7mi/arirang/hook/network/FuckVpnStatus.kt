@@ -39,6 +39,7 @@ private val CONNECTIVITY_SERVICE_CLASSES = listOf(
 class FuckVpnStatus : BaseHookModule(matchSystem = true) {
 
     override fun onHook(param: HookPackageParam) {
+        VpnConfig.store
         Targets.onServiceClassPublished(CONNECTIVITY_SERVICE_NAME) { binder ->
             installConnectivityHooks(binder.javaClass)
         }

@@ -1,5 +1,6 @@
 #include "sensor_aosp_bridge.hpp"
 
+#include "hook/symbol_resolver.hpp"
 #include "logging.hpp"
 #include "sensor_aosp_types.hpp"
 
@@ -25,6 +26,18 @@ String8SetTo s_string8_set_to = nullptr;
 VectorImplRemoveItemsAt s_vector_remove_items_at = nullptr;
 VectorImplAdd s_vector_add = nullptr;
 
+void *resolve_libutils_symbol(const char *symbol) {
+    // Prefer dl_iterate_phdr so resolving private platform symbols still works
+    // when loaded inside an isolated classloader linker namespace.
+    if (void *sym = resolve_symbol_exact("libutils.so", symbol)) {
+        return sym;
+    }
+    if (s_libutils == nullptr) {
+        s_libutils = dlopen("libutils.so", RTLD_NOW);
+    }
+    return s_libutils != nullptr ? dlsym(s_libutils, symbol) : nullptr;
+}
+
 } // namespace
 
 namespace sensor {
@@ -38,19 +51,13 @@ bool init_aosp_helpers() {
     // Sensor and Vector are private framework C++ types. Instead of re-
     // implementing android::String8 / VectorImpl ownership rules, delegate the
     // few constructors/mutators we need to the real libutils symbols.
-    s_libutils = dlopen("libutils.so", RTLD_NOW);
-    if (s_libutils == nullptr) {
-        log_warn(std::string("sensor_spoofer: dlopen libutils.so failed: ") + dlerror());
-        return false;
-    }
-
-    s_string8_ctor = reinterpret_cast<String8Ctor>(dlsym(s_libutils, "_ZN7android7String8C1Ev"));
-    s_string8_dtor = reinterpret_cast<String8Dtor>(dlsym(s_libutils, "_ZN7android7String8D1Ev"));
-    s_string8_set_to = reinterpret_cast<String8SetTo>(dlsym(s_libutils, "_ZN7android7String85setToEPKc"));
+    s_string8_ctor = reinterpret_cast<String8Ctor>(resolve_libutils_symbol("_ZN7android7String8C1Ev"));
+    s_string8_dtor = reinterpret_cast<String8Dtor>(resolve_libutils_symbol("_ZN7android7String8D1Ev"));
+    s_string8_set_to = reinterpret_cast<String8SetTo>(resolve_libutils_symbol("_ZN7android7String85setToEPKc"));
     s_vector_remove_items_at = reinterpret_cast<VectorImplRemoveItemsAt>(
-        dlsym(s_libutils, "_ZN7android10VectorImpl13removeItemsAtEmm"));
+        resolve_libutils_symbol("_ZN7android10VectorImpl13removeItemsAtEmm"));
     s_vector_add = reinterpret_cast<VectorImplAdd>(
-        dlsym(s_libutils, "_ZN7android10VectorImpl3addEPKv"));
+        resolve_libutils_symbol("_ZN7android10VectorImpl3addEPKv"));
 
     if (s_string8_ctor == nullptr || s_string8_dtor == nullptr || s_string8_set_to == nullptr ||
         s_vector_remove_items_at == nullptr || s_vector_add == nullptr) {

@@ -2,7 +2,6 @@
 
 #include "getprop_exec.hpp"
 #include "hook/inline_hook.hpp"
-#include "jni_utils.hpp"
 #include "logging.hpp"
 #include "property_policy.hpp"
 #include "runtime_config.hpp"
@@ -21,12 +20,6 @@
 
 namespace arirang {
 namespace {
-
-using NativeGetWithDefault = jstring (*)(JNIEnv *, jclass, jstring, jstring);
-using NativeGetLong = jlong (*)(JNIEnv *, jclass, jstring, jlong);
-
-std::atomic<NativeGetWithDefault> original_native_get_with_default{nullptr};
-std::atomic<NativeGetLong> original_native_get_long{nullptr};
 
 using LibcSystemPropertyGet = int (*)(const char *, char *);
 void *original_system_property_get = nullptr;
@@ -47,6 +40,7 @@ std::atomic<bool> active_process{false};
 std::mutex install_mutex;
 bool hooks_installed = false;
 PropertySpooferResult last_install_result;
+thread_local bool g_bypass_current_thread = false;
 
 template <typename Function>
 Function load_original(void *const *slot) {
@@ -69,71 +63,18 @@ size_t copy_property_value(char *destination, const std::string &replacement) {
     return copy_size;
 }
 
-jstring call_original_jni(JNIEnv *env, jclass clazz, jstring key, jstring fallback) {
-    const auto original = original_native_get_with_default.load(std::memory_order_acquire);
-    return original != nullptr
-        ? original(env, clazz, key, fallback)
-        : fallback;
-}
-
-jstring native_get_with_default(JNIEnv *env, jclass clazz, jstring key, jstring fallback) {
-    // The master `enabled` flag is checked inside property_replacement_for, so
-    // this guard only short-circuits the cases that must not touch JNI.
-    const auto config = current_runtime_config();
-    if (!active_process.load(std::memory_order_relaxed) || config == nullptr ||
-        env == nullptr || key == nullptr) {
-        return call_original_jni(env, clazz, key, fallback);
-    }
-
-    const char *chars = env->GetStringUTFChars(key, nullptr);
-    if (chars == nullptr) return nullptr;
-    PropertyReplacement replacement;
-    const bool replaced = property_replacement_for(*config, chars, &replacement);
-    env->ReleaseStringUTFChars(key, chars);
-    if (replaced) {
-        // Return a fresh Java string: the replacement lives in the immutable
-        // runtime snapshot, which outlives this call but is not a JNI object.
-        jstring result = new_jstring_utf8(env, *replacement.text);
-        if (result == nullptr && env->ExceptionCheck()) return nullptr;
-        return result != nullptr ? result : call_original_jni(env, clazz, key, fallback);
-    }
-
-    return call_original_jni(env, clazz, key, fallback);
-}
-
-jlong native_get_long(JNIEnv *env, jclass clazz, jstring key, jlong fallback) {
-    const auto config = current_runtime_config();
-    if (!active_process.load(std::memory_order_relaxed) || config == nullptr ||
-        env == nullptr || key == nullptr) {
-        const auto original = original_native_get_long.load(std::memory_order_acquire);
-        return original != nullptr
-            ? original(env, clazz, key, fallback)
-            : fallback;
-    }
-
-    const char *chars = env->GetStringUTFChars(key, nullptr);
-    if (chars == nullptr) return fallback;
-    int64_t replacement = 0;
-    const bool replaced = integer_property_replacement_for(*config, chars, &replacement);
-    env->ReleaseStringUTFChars(key, chars);
-    if (replaced) return static_cast<jlong>(replacement);
-
-    const auto original = original_native_get_long.load(std::memory_order_acquire);
-    return original != nullptr
-        ? original(env, clazz, key, fallback)
-        : fallback;
-}
-
 // Libc hooks
 int fake_system_property_get(const char *name, char *value) {
-    const auto config = current_runtime_config();
-    if (active_process.load(std::memory_order_relaxed) && config != nullptr &&
+    if (!g_bypass_current_thread && active_process.load(std::memory_order_relaxed) &&
         name != nullptr && value != nullptr) {
-        PropertyReplacement replacement;
-        if (property_replacement_for(*config, name, &replacement)) {
-            // __system_property_get requires a NUL-terminated value no longer
-            // than PROP_VALUE_MAX, even when the replacement came from JSON.
-            return static_cast<int>(copy_property_value(value, *replacement.text));
+        const auto config = current_runtime_config();
+        if (config != nullptr) {
+            PropertyReplacement replacement;
+            if (property_replacement_for(*config, name, &replacement)) {
+                // __system_property_get requires a NUL-terminated value no longer
+                // than PROP_VALUE_MAX, even when the replacement came from JSON.
+                return static_cast<int>(copy_property_value(value, *replacement.text));
+            }
         }
     }
     const auto original = load_original<LibcSystemPropertyGet>(&original_system_property_get);
@@ -150,17 +91,19 @@ struct CallbackWrapper {
 void fake_read_callback_handler(void *cookie, const char *name, const char *value, uint32_t serial) {
     auto *wrapper = static_cast<CallbackWrapper *>(cookie);
     if (wrapper == nullptr || wrapper->callback == nullptr) return;
-    const auto config = current_runtime_config();
-    if (active_process.load(std::memory_order_relaxed) && config != nullptr &&
+    if (!g_bypass_current_thread && active_process.load(std::memory_order_relaxed) &&
         name != nullptr) {
-        PropertyReplacement replacement;
-        if (property_replacement_for(*config, name, &replacement)) {
-            // Preserve the original property serial. Some callers use it as a
-            // change token; changing it here would make the spoof observable.
-            std::array<char, PROP_VALUE_MAX> bounded{};
-            copy_property_value(bounded.data(), *replacement.text);
-            wrapper->callback(wrapper->cookie, name, bounded.data(), serial);
-            return;
+        const auto config = current_runtime_config();
+        if (config != nullptr) {
+            PropertyReplacement replacement;
+            if (property_replacement_for(*config, name, &replacement)) {
+                // Preserve the original property serial. Some callers use it as a
+                // change token; changing it here would make the spoof observable.
+                std::array<char, PROP_VALUE_MAX> bounded{};
+                copy_property_value(bounded.data(), *replacement.text);
+                wrapper->callback(wrapper->cookie, name, bounded.data(), serial);
+                return;
+            }
         }
     }
     wrapper->callback(wrapper->cookie, name, value, serial);
@@ -172,6 +115,10 @@ void fake_system_property_read_callback(const prop_info *pi,
     const auto original = load_original<LibcSystemPropertyReadCallback>(
         &original_system_property_read_callback);
     if (original == nullptr || callback == nullptr) return;
+    if (g_bypass_current_thread) {
+        original(pi, callback, cookie);
+        return;
+    }
     CallbackWrapper wrapper = {callback, cookie};
     // The wrapper lives on this stack because bionic invokes the callback
     // synchronously from __system_property_read_callback.
@@ -182,7 +129,7 @@ int fake_system_property_read(const prop_info *pi, char *name, char *value) {
     const auto original = load_original<LibcSystemPropertyRead>(&original_system_property_read);
     if (original == nullptr) return 0;
     int res = original(pi, name, value);
-    if (res > 0 && active_process.load(std::memory_order_relaxed) &&
+    if (res > 0 && !g_bypass_current_thread && active_process.load(std::memory_order_relaxed) &&
         name != nullptr && value != nullptr) {
         const auto config = current_runtime_config();
         if (config != nullptr) {
@@ -318,8 +265,6 @@ int fake_execve(const char *pathname, char *const argv[], char *const envp[]) {
 } // namespace
 
 PropertySpooferResult install_system_property_spoofer(
-    zygisk::Api *api,
-    JNIEnv *env,
     const Config &config,
     bool should_spoof_process
 ) {
@@ -327,7 +272,7 @@ PropertySpooferResult install_system_property_spoofer(
     result.active = should_spoof_process;
 
     active_process.store(should_spoof_process, std::memory_order_release);
-    if (!should_spoof_process || api == nullptr || env == nullptr) return result;
+    if (!should_spoof_process) return result;
     initialize_runtime_config(config);
 
     std::lock_guard<std::mutex> lock(install_mutex);
@@ -337,38 +282,9 @@ PropertySpooferResult install_system_property_spoofer(
         return result;
     }
 
-    // Layer 1: framework Java callers normally reach android.os.SystemProperties
-    // native_get/native_get_long. Zygisk gives us a stable JNI-native hook point
-    // before apps start caching Build.* fields.
-    JNINativeMethod methods[] = {
-        {
-            const_cast<char *>("native_get"),
-            const_cast<char *>("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
-            reinterpret_cast<void *>(native_get_with_default),
-        },
-        {
-            const_cast<char *>("native_get_long"),
-            const_cast<char *>("(Ljava/lang/String;J)J"),
-            reinterpret_cast<void *>(native_get_long),
-        },
-    };
-    api->hookJniNativeMethods(env, "android/os/SystemProperties", methods, 2);
-    if (methods[0].fnPtr != reinterpret_cast<void *>(native_get_with_default)) {
-        original_native_get_with_default.store(
-            reinterpret_cast<NativeGetWithDefault>(methods[0].fnPtr),
-            std::memory_order_release);
-        result.jni_get = true;
-    }
-    if (methods[1].fnPtr != reinterpret_cast<void *>(native_get_long)) {
-        original_native_get_long.store(
-            reinterpret_cast<NativeGetLong>(methods[1].fnPtr),
-            std::memory_order_release);
-        result.jni_get_long = true;
-    }
-
-    // Layer 2: native libraries can bypass android.os.SystemProperties and call
-    // libc property APIs directly. Inline hooks cover the common bionic entry
-    // points used by C/C++ code and command-line helpers inside the process.
+    // Native libraries and framework JNI implementations call bionic property
+    // APIs directly. Inline hooks cover the common bionic entry points used by
+    // C/C++ code and command-line helpers inside the process.
     void *libc = dlopen("libc.so", RTLD_NOW);
     if (libc != nullptr) {
         void *get_fn = dlsym(libc, "__system_property_get");
@@ -399,14 +315,44 @@ PropertySpooferResult install_system_property_spoofer(
     // Nothing landed: leave the flag open so a later attempt can still install.
     // Setting it regardless (as this used to) made "installed" a lie the
     // runtime-status layer would then repeat to the user.
-    hooks_installed = result.installed() > 0 || result.execve;
+    hooks_installed = result.libc_get || result.libc_read_callback || result.libc_read || result.execve;
     last_install_result = result;
     if (hooks_installed) {
-        log_info("installed SystemProperties JNI and Libc hooks (expanded)");
+        log_info("installed SystemProperties Libc hooks");
     } else {
         log_warn("SystemProperties spoofing installed no hooks");
     }
     return result;
+}
+
+bool lookup_property_override(const char *key, std::string *out) {
+    if (key == nullptr || out == nullptr) return false;
+    if (g_bypass_current_thread) return false;
+    if (!active_process.load(std::memory_order_relaxed)) return false;
+    const auto config = current_runtime_config();
+    if (config == nullptr) return false;
+
+    PropertyReplacement replacement;
+    if (!property_replacement_for(*config, key, &replacement)) return false;
+    *out = *replacement.text;
+    return true;
+}
+
+bool lookup_long_property_override(const char *key, int64_t *out) {
+    if (key == nullptr || out == nullptr) return false;
+    if (g_bypass_current_thread) return false;
+    if (!active_process.load(std::memory_order_relaxed)) return false;
+    const auto config = current_runtime_config();
+    if (config == nullptr) return false;
+    return integer_property_replacement_for(*config, key, out);
+}
+
+void set_property_spoof_thread_bypass(bool bypass) {
+    g_bypass_current_thread = bypass;
+}
+
+bool is_property_spoof_thread_bypassed() {
+    return g_bypass_current_thread;
 }
 
 } // namespace arirang

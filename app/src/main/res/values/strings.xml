@@ -23,7 +23,7 @@
     <string name="status_activated">Module Activated</string>
     <string name="status_deactivated">Module Deactivated</string>
     <string name="status_submodule_missing">Submodule not installed</string>
-    <string name="status_normal">Module running normally</string>
+    <string name="status_normal">Framework connected · Submodule detected</string>
     <string name="status_submodule_version">Submodule version: %1$s</string>
 
     <string name="category_permission">Permissions</string>
@@ -91,6 +91,10 @@
     <string name="import_success_restart">Import successful. The app will now restart to apply changes.</string>
     <string name="restrict_hot_switching_title">Restrict Hot-Switching</string>
     <string name="restrict_hot_switching_summary">Only install hooks if feature is enabled at app start. Prevents background overhead but requires restart to apply changes</string>
+    <string name="per_app_time_zone_title">Per-App Time Zone</string>
+    <string name="per_app_time_zone_summary">Show per-app time zone controls and enable Zygisk property remapping (off by default; reboot required)</string>
+    <string name="per_app_time_zone_limitations">Limitations:\n• Android reads persist.sys.timezone directly from shared memory with no system-service IPC, so per-app spoofing cannot be served from system_server.\n• When enabled and after reboot, the opt-in Zygisk timezone module enters non-excluded app processes at launch, replaces the timezone property mapping with a private anonymous copy (CoW, r--s → r--p), and then unloads itself. When disabled and rebooted, no Zygisk library enters any app process.\n• Changes in /proc/self/maps may be observed by low-level environment detectors; raw open/mmap syscalls bypassing libc still observe the real shared file.\n• Isolated sandboxed processes (e.g. WebView renderers, uid ≥ 90000) are not covered.</string>
+    <string name="per_app_time_zone_saved_reboot">Saved. Reboot to activate or remove the Zygisk time zone module (if it does not take effect after the first reboot due to module boot order, reboot once more).</string>
 
     <!-- Runtime status -->
     <string name="slot_title_text">%1$d. SIM Slot</string>
@@ -325,6 +329,7 @@
     <string name="system_setting_section_enable">System values</string>
     <string name="system_setting_enable">Enable settings spoofing</string>
     <string name="system_setting_enable_summary">Report a different time zone or language to apps</string>
+    <string name="system_setting_enable_language_only_summary">Report a different language to apps</string>
     <string name="system_setting_section_default">Defaults</string>
     <string name="system_setting_section_default_summary">Applied to every app that has no override of its own.</string>
     <string name="system_setting_time_zone">Time zone</string>
@@ -531,7 +536,8 @@
     <string name="diagnostics_collapse">Collapse details</string>
     <string name="diagnostics_expand_all">Expand all</string>
     <string name="diagnostics_collapse_all">Collapse all</string>
-    <string name="diagnostics_summary_ok">Healthy</string>
+    <string name="diagnostics_summary_ok">Verified</string>
+    <string name="diagnostics_summary_pending">Pending</string>
     <string name="diagnostics_summary_issues">Issues</string>
     <string name="diagnostics_summary_enabled">Enabled</string>
     <string name="diagnostics_filter_all">All (%1$d)</string>
@@ -549,6 +555,11 @@
     <string name="diagnostics_boot_unknown">Cannot confirm the boot identity.</string>
     <string name="diagnostics_old_config">Producer loaded an older configuration.</string>
     <string name="diagnostics_config_error">Producer could not load configuration normally.</string>
+    <string name="diagnostics_config_unknown">Loaded configuration version could not be verified.</string>
+    <string name="diagnostics_stale_process">Snapshot belongs to an earlier process instance.</string>
+    <string name="diagnostics_snapshot_time">Install snapshot · %1$s</string>
+    <string name="diagnostics_snapshot_pid_time">Install snapshot · PID %1$d · %2$s</string>
+    <string name="diagnostics_shell_snapshot_time">Boot stage snapshot · %1$s</string>
     <string name="diagnostics_selfcheck_missing">Selfcheck is not installed. Install the matching selfcheck APK.</string>
     <string name="diagnostics_launch_failed">Android refused to open selfcheck.</string>
     <string name="diagnostics_cancelled">Observation cancelled.</string>

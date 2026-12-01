@@ -6,6 +6,10 @@ inline constexpr const char *kApplicationId = "@ARIRANG_APPLICATION_ID@";
 inline constexpr const char *kModuleVersion = "@ARIRANG_MODULE_VERSION@";
 inline constexpr const char *kConfigPathDe = "@ARIRANG_CONFIG_PATH_DE@";
 inline constexpr const char *kConfigPathCe = "@ARIRANG_CONFIG_PATH_CE@";
+// Root-staged read-only snapshot readable by system_server and com.android.phone
+// under an mlstrustedobject SELinux label, so neither system provider needs a
+// Zygisk companion socket to read config.json.
+inline constexpr const char *kConfigPathStaged = "/data/misc/arirang/config.json";
 
 // Runtime-status directories.
 //

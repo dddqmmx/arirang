@@ -186,13 +186,34 @@ arirang_status_read_boot_id() {
     printf '%s' "$boot_id"
 }
 
+arirang_status_module_version() {
+    local prop_file="${MODDIR:-}/module.prop" line version="" cr
+    [ -n "${MODDIR:-}" ] && [ -f "$prop_file" ] && [ ! -L "$prop_file" ] || return 0
+    cr=$(printf '\r')
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            version=*)
+                version=${line#version=}
+                version=${version%"$cr"}
+                break
+                ;;
+        esac
+    done < "$prop_file"
+    case "$version" in
+        ''|*[!A-Za-z0-9._+-]*) return 0 ;;
+    esac
+    [ "${#version}" -le 64 ] || return 0
+    printf '%s' "$version"
+}
+
 # Emits the document body (everything but the file name) into stdout.
 arirang_status_render() {
     local layer="$1" producer="$2" source="$3" error="$4"
-    local config_version section field value comma
+    local config_version section field value comma module_version
     local boot_id boot_source generated uptime_seconds boot_seconds count=0 feature component state detail
 
     boot_id=$(arirang_status_read_boot_id)
+    module_version=$(arirang_status_module_version)
     generated=$(date +%s 2>/dev/null || printf '0')
     case "$generated" in
         ''|*[!0-9]*) generated=0 ;;
@@ -221,6 +242,7 @@ arirang_status_render() {
         "$boot_source"
     printf '"process":{"pid":%s,"uid":%s,"name":"shell","role":"%s"},' \
         "$$" "$(id -u 2>/dev/null || printf '0')" "$producer"
+    [ -z "$module_version" ] || printf '"moduleVersion":"%s",' "$module_version"
     printf '"generatedAt":%s000,' "$generated"
     config_version=$(get_safe_config_val version 20 2>/dev/null) || config_version=0
     case "$config_version" in ''|*[!0-9]*) config_version=0 ;; esac

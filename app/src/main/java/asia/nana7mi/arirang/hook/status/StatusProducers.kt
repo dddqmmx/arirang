@@ -2,6 +2,7 @@ package asia.nana7mi.arirang.hook.status
 
 import android.os.Process
 import asia.nana7mi.arirang.data.config.ConfigIds
+import asia.nana7mi.arirang.data.status.FeatureIds
 import asia.nana7mi.arirang.data.status.StatusProducers as Producers
 import asia.nana7mi.arirang.hook.activation.XposedActivation
 import asia.nana7mi.arirang.hook.api.HookModule
@@ -38,7 +39,7 @@ object StatusProducers {
         FuckLocation::class.java to Mapping(ConfigIds.LOCATION, "provider_hooks"),
         FuckSettingsProvider::class.java to Mapping(ConfigIds.UNIQUE_IDENTIFIER, "settings_hooks"),
         FuckGms::class.java to Mapping(ConfigIds.UNIQUE_IDENTIFIER, "gms_hooks"),
-        FuckProcess::class.java to Mapping(ConfigIds.PACKAGE_LIST, "visibility_hooks"),
+        FuckProcess::class.java to Mapping(FeatureIds.CORE, "runtime_config"),
         FuckPackageList::class.java to Mapping(ConfigIds.PACKAGE_LIST, "visibility_hooks"),
         FuckVpnStatus::class.java to Mapping(ConfigIds.VPN_STATUS, "network_hooks"),
         FuckAppLocale::class.java to Mapping(ConfigIds.SYSTEM_SETTING, "locale"),

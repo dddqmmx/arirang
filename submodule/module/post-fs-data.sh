@@ -19,6 +19,7 @@ MODDIR=$(CDPATH= cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || {
 # Source library modules (order matters: common.sh goes first).
 . "$MODDIR/lib/common.sh"
 . "$MODDIR/lib/status.sh"
+. "$MODDIR/lib/system_hook.sh"
 . "$MODDIR/lib/staging.sh"
 . "$MODDIR/lib/vendor_bind.sh"
 . "$MODDIR/lib/widevine.sh"
@@ -33,6 +34,8 @@ arirang_status_begin || :
 
 if ! arirang_common_init; then
     arirang_log e "arirang_post_fs_data" "runtime initialization failed"
+    arirang_system_hook_cleanup || :
+    arirang_zygisk_timezone_sync || :
     arirang_status_add core config_load failed "injector-invalid"
     arirang_status_publish boot shell-boot.json none no_source || :
     exit 1
@@ -46,6 +49,19 @@ else
     arirang_status_add core config_load degraded "not-found"
 fi
 
+# ----- phase 0: stage system-only native hook & sync optional Zygisk TZ ----
+# Run before zygote starts so libarirang_system_hook.so is available to
+# system_server / com.android.phone and $MODDIR/zygisk/arm64-v8a.so is only
+# present when perAppTimeZoneEnabled is explicitly true.
+SYSTEM_HOOK_STAGED=true
+if ! arirang_system_hook_stage; then
+    SYSTEM_HOOK_STAGED=false
+    arirang_log e "arirang_post_fs_data" "system native hook staging failed"
+fi
+if ! arirang_zygisk_timezone_sync; then
+    arirang_log e "arirang_post_fs_data" "optional Zygisk timezone sync failed"
+fi
+
 # ----- phase 1: stage hook .so into tmpfs ---------------------------------
 if ! arirang_staging_setup; then
     arirang_log e "arirang_post_fs_data" "staging failed; exiting"
@@ -53,7 +69,11 @@ if ! arirang_staging_setup; then
     arirang_status_publish boot shell-boot.json disk none || :
     exit 1
 fi
-arirang_status_add core runtime_config ok "staged"
+if [ "$SYSTEM_HOOK_STAGED" = true ]; then
+    arirang_status_add core runtime_config ok "staged"
+else
+    arirang_status_add core runtime_config degraded "system-hook-stage"
+fi
 
 # ----- phase 2: bind-mount hook into a vendor-linker-visible path ----------
 if arirang_vendor_bind; then

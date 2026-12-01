@@ -24,7 +24,10 @@ import org.json.JSONObject
  * structures stay as their JSON text, which both sources also produce (`JSONObject.optString`
  * stringifies a non-string, and the prefs side stores Gson output).
  */
-internal class ConfigValues(private val values: Map<String, String>) {
+internal class ConfigValues(
+    private val values: Map<String, String>,
+    val sourceId: String = "",
+) {
 
     /** The first of [keys] that is present and not blank. */
     fun string(vararg keys: String): String? = raw(*keys)?.takeIf { it.isNotBlank() }
@@ -110,24 +113,30 @@ internal class ConfigValues(private val values: Map<String, String>) {
      * merged those as three unrelated keys would let the lowest-priority source win simply by
      * being spelled differently. Once canonicalised, precedence is the arbitration's to decide.
      */
+    fun withSource(sourceId: String): ConfigValues =
+        if (this.sourceId == sourceId) this else ConfigValues(values, sourceId)
+
     fun canonicalised(aliases: Map<String, String>): ConfigValues {
         if (aliases.isEmpty() || values.isEmpty()) return this
         // Deliberately not buildMap: inside its receiver, `values` would resolve to the empty
         // map's own values rather than this instance's.
         val renamed = HashMap<String, String>(values.size)
         values.forEach { (key, value) -> renamed[aliases[key] ?: key] = value }
-        return ConfigValues(renamed)
+        return ConfigValues(renamed, sourceId)
     }
 
     /** True when the source produced nothing at all, which is how "unavailable" is spelled. */
     fun isEmpty(): Boolean = values.isEmpty()
+
+    /** Explicit freshness stamp if present in the source, or null when absent. */
+    fun explicitVersion(): Long? = long("lastModified", "last_modified")
 
     /**
      * The source's own freshness stamp, for arbitration between sources.
      *
      * Zero when the origin does not carry one, which compares as "older than anything stamped".
      */
-    fun version(): Long = long("lastModified", "last_modified") ?: 0L
+    fun version(): Long = explicitVersion() ?: 0L
 
     private fun raw(vararg keys: String): String? = keys.firstNotNullOfOrNull { values[it] }
 

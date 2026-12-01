@@ -145,9 +145,10 @@ struct Config {
     // --- Per-app time zone (system setting half) --------------------------
     // Unlike every other signal in this module, the default time zone is
     // resolved in-process from a global property with no IPC or per-app key,
-    // so it cannot be served from system_server. The native layer applies a
-    // process-local property-area CoW at specialize time (timezone_prop_cow).
-    // See submodule/doc/timezone_per_app_research.md.
+    // so it cannot be served from system_server. Opt-in via Advanced Settings;
+    // when off (default), no Zygisk library is staged at boot and ordinary app
+    // processes are never touched. See submodule/doc/timezone_per_app_research.md.
+    bool per_app_time_zone_enabled = false;
     bool system_setting_enabled = false;
     // Empty means "leave the real time zone alone" at the global level.
     std::string time_zone_global;

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "config.hpp"
-#include "zygisk.hpp"
+
+#include <cstdint>
+#include <string>
 
 namespace arirang {
 
@@ -45,20 +47,28 @@ struct PropertySpooferResult {
     bool complete() const { return installed() == attempted(); }
 };
 
-// Installs the SystemProperties spoofing layers in the current process:
-//
-//   1. JNI natives of android.os.SystemProperties (native_get,
-//      native_get_long), which is where framework Java callers land;
-//   2. bionic property readers (__system_property_get,
-//      __system_property_read_callback, __system_property_read), which native
-//      code and in-process command helpers use directly.
+// Installs the native libc SystemProperties spoofing layer in the current
+// process (__system_property_get, __system_property_read_callback,
+// __system_property_read, execve). Java-level SystemProperties hooks are
+// installed in the same process by NativeSystemBridge and query
+// lookup_property_override / lookup_long_property_override.
 //
 // `should_spoof_process` gates every hook: false installs nothing, and also
 // switches the process-wide flag off so a previously installed layer goes
 // quiet. Values come from the runtime config snapshot published here.
-PropertySpooferResult install_system_property_spoofer(zygisk::Api *api,
-                                                       JNIEnv *env,
-                                                       const Config &config,
-                                                       bool should_spoof_process);
+PropertySpooferResult install_system_property_spoofer(const Config &config,
+                                                      bool should_spoof_process);
+
+// Queries the active runtime config for a spoofed string or integer property
+// value. Used by NativeSystemBridge's Java SystemProperties hooks so JNI and
+// native libc readers share one policy and snapshot.
+bool lookup_property_override(const char *key, std::string *out);
+bool lookup_long_property_override(const char *key, int64_t *out);
+
+// Temporarily bypasses all in-process property spoofing (libc and lookup
+// helpers) on the calling thread so callers such as SimSystemPropertyHooks can
+// snapshot genuine system properties before writing spoofed values.
+void set_property_spoof_thread_bypass(bool bypass);
+bool is_property_spoof_thread_bypassed();
 
 } // namespace arirang

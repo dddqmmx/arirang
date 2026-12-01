@@ -77,6 +77,7 @@ add_executable(arirang_native_tests
     config_parser_test.cpp
     getprop_exec_test.cpp
     hex_codec_test.cpp
+    injector_policy_test.cpp
     io_utils_test.cpp
     maps_parsing_test.cpp
     path_utils_test.cpp

@@ -8,7 +8,8 @@ import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class BluetoothScanHooks {
-    private val hookedClasses = Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>())
+    private val hookedClasses =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>()))
     private val nextProfile = AtomicInteger()
 
     fun hookScanController(classLoader: ClassLoader): Boolean {
@@ -56,11 +57,15 @@ internal class BluetoothScanHooks {
                     hookedCount++
                 }
             }
-            HookLog.i(
-                HookLog.Module.BLUETOOTH,
-                "hooked ${scanControllerClass.name} scan callbacks ($hookedCount method(s))"
-            )
-            anyHooked = true
+            if (hookedCount > 0) {
+                HookLog.i(
+                    HookLog.Module.BLUETOOTH,
+                    "hooked ${scanControllerClass.name} scan callbacks ($hookedCount method(s))"
+                )
+                anyHooked = true
+            } else {
+                hookedClasses.remove(scanControllerClass)
+            }
         }
         if (!anyHooked) HookStatusRecorder.onClassMissed()
         return anyHooked

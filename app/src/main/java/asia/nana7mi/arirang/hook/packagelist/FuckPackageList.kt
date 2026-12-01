@@ -42,6 +42,7 @@ class FuckPackageList : BaseHookModule(matchSystem = true) {
     }
 
     override fun onHook(param: HookPackageParam) {
+        PackageListConfig.store
         runCatching {
             Targets.onServiceClassPublished(PACKAGE_SERVICE_NAME) { binder ->
                 HookLog.d(HookLog.Module.PACKAGE_LIST, "package manager service registered; hooking methods")

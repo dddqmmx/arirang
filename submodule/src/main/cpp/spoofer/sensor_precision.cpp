@@ -1,6 +1,7 @@
 #include "sensor_precision.hpp"
 
 #include "hook/inline_hook.hpp"
+#include "hook/symbol_resolver.hpp"
 #include "logging.hpp"
 #include "runtime_config.hpp"
 #include "sensor_policy.hpp"
@@ -90,12 +91,13 @@ ssize_t hook_send_objects(void *tube, const void *events, size_t count, size_t o
 
 bool install_send_objects_hook(void *libsensor) {
     if (__atomic_load_n(&s_orig_send_objects, __ATOMIC_ACQUIRE) != nullptr) return true;
-    if (libsensor == nullptr) {
-        log_warn("sensor_spoofer: libsensor handle null, skipping precision hook");
-        return false;
-    }
 
-    void *send_objects = dlsym(libsensor, "_ZN7android7BitTube11sendObjectsERKNS_2spIS0_EEPKvmm");
+    constexpr const char *kSendObjectsSym =
+        "_ZN7android7BitTube11sendObjectsERKNS_2spIS0_EEPKvmm";
+    void *send_objects = resolve_symbol_exact("libsensor.so", kSendObjectsSym);
+    if (send_objects == nullptr && libsensor != nullptr) {
+        send_objects = dlsym(libsensor, kSendObjectsSym);
+    }
     if (send_objects == nullptr) {
         log_warn("sensor_spoofer: failed to resolve BitTube::sendObjects, precision disabled");
         return false;

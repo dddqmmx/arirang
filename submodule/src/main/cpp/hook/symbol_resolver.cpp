@@ -236,6 +236,38 @@ int phdr_callback(dl_phdr_info *info, size_t /*size*/, void *data) {
     return 1; // 已处理目标库，停止继续遍历其它 so。
 }
 
+struct ExactIterContext {
+    const char *target_path = nullptr;
+    const char *symbol_name = nullptr;
+    void *result = nullptr;
+};
+
+int exact_phdr_callback(dl_phdr_info *info, size_t /*size*/, void *data) {
+    auto *ctx = static_cast<ExactIterContext *>(data);
+    if (!path_matches(info->dlpi_name, ctx->target_path)) return 0;
+
+    const auto load_base = static_cast<uintptr_t>(info->dlpi_addr);
+    const Elf64_Dyn *dyn = find_dynamic_segment(info, load_base);
+    if (dyn == nullptr) return 0;
+
+    SymbolTables tables;
+    if (!load_symbol_tables(dyn, info, load_base, &tables)) return 0;
+
+    for (size_t i = 0; i < tables.count; ++i) {
+        const Elf64_Sym &sym = tables.symbols[i];
+        if (sym.st_name == 0 || sym.st_value == 0 || sym.st_shndx == SHN_UNDEF ||
+            !is_function_symbol(sym.st_info)) {
+            continue;
+        }
+        const char *name = tables.strings + sym.st_name;
+        if (std::strcmp(name, ctx->symbol_name) == 0) {
+            ctx->result = reinterpret_cast<void *>(load_base + sym.st_value);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 std::vector<ResolvedSymbol> resolve_symbols_by_substring(const char *library_path,
@@ -246,6 +278,14 @@ std::vector<ResolvedSymbol> resolve_symbols_by_substring(const char *library_pat
     IterContext ctx{library_path, substring, &matches};
     dl_iterate_phdr(phdr_callback, &ctx);
     return matches;
+}
+
+void *resolve_symbol_exact(const char *library_path, const char *symbol_name) {
+    if (library_path == nullptr || symbol_name == nullptr) return nullptr;
+
+    ExactIterContext ctx{library_path, symbol_name, nullptr};
+    dl_iterate_phdr(exact_phdr_callback, &ctx);
+    return ctx.result;
 }
 
 } // namespace arirang

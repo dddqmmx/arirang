@@ -19,7 +19,7 @@
     <string name="status_activated">モジュールが有効化されました</string>
     <string name="status_deactivated">モジュールが無効化されています</string>
     <string name="status_submodule_missing">サブモジュールがインストールされていません</string>
-    <string name="status_normal">モジュールは正常に動作しています</string>
+    <string name="status_normal">フレームワーク接続済み・サブモジュール検出済み</string>
     <string name="status_submodule_version">サブモジュールバージョン: %1$s</string>
 
     <string name="category_permission">権限</string>
@@ -304,6 +304,7 @@
     <string name="system_setting_section_enable">システム値</string>
     <string name="system_setting_enable">設定偽装を有効にする</string>
     <string name="system_setting_enable_summary">アプリに異なるタイムゾーンや言語を報告します</string>
+    <string name="system_setting_enable_language_only_summary">アプリに異なる言語を報告します</string>
     <string name="system_setting_section_default">既定値</string>
     <string name="system_setting_section_default_summary">個別設定のないすべてのアプリに適用されます。</string>
     <string name="system_setting_time_zone">タイムゾーン</string>
@@ -415,6 +416,10 @@
     <string name="global_settings_title">グローバル制御</string>
     <string name="restrict_hot_switching_summary">アプリの起動時に機能が有効になっている場合にのみフックをインストールします。バックグラウンドのオーバーヘッドを防ぎますが、変更を適用するには再起動が必要です</string>
     <string name="restrict_hot_switching_title">ホットスイッチングを制限</string>
+    <string name="per_app_time_zone_title">アプリ別タイムゾーン</string>
+    <string name="per_app_time_zone_summary">アプリ別タイムゾーンの UI を表示し Zygisk プロパティ再マッピングを有効にします（既定はオフ、変更には再起動が必要）</string>
+    <string name="per_app_time_zone_limitations">制限事項：\n• Android は persist.sys.timezone をシステムサービス IPC を介さず共有メモリから直接読み取るため、system_server 側だけでアプリ別に振り分けることはできません。\n• 有効にして再起動すると Zygisk タイムゾーンモジュールが有効化され、除外対象外のアプリ起動時にプロセスへ入り、プロパティ領域をプライベート匿名ページ（CoW、r--s → r--p）へ差し替えた後にアンロードします。無効にして再起動すると、どのアプリプロセスにも Zygisk .so はロードされません。\n• /proc/self/maps のマッピング変化が環境検知に検出される可能性があり、libc を経由せず直接 open/mmap する場合は実際のタイムゾーンが読み取られます。\n• 独立したサンドボックスプロセス（WebView レンダラーなど、uid ≥ 90000）は対象外です。</string>
+    <string name="per_app_time_zone_saved_reboot">保存しました。Zygisk タイムゾーンモジュールの有効化または完全解除には再起動が必要です（モジュールの起動順により初回再起動で反映されない場合は、もう一度再起動してください）。</string>
 
     <string name="sensor_add">センサーを追加</string>
     <string name="sensor_config_title">センサー情報</string>
@@ -529,7 +534,8 @@
     <string name="diagnostics_collapse">詳細を閉じる</string>
     <string name="diagnostics_expand_all">すべて展開</string>
     <string name="diagnostics_collapse_all">すべて閉じる</string>
-    <string name="diagnostics_summary_ok">正常</string>
+    <string name="diagnostics_summary_ok">検証一致</string>
+    <string name="diagnostics_summary_pending">未検証</string>
     <string name="diagnostics_summary_issues">異常</string>
     <string name="diagnostics_summary_enabled">有効</string>
     <string name="diagnostics_filter_all">すべて (%1$d)</string>
@@ -547,6 +553,11 @@
     <string name="diagnostics_boot_unknown">起動識別子を確認できません。</string>
     <string name="diagnostics_old_config">報告元は古い設定を読み込んでいます。</string>
     <string name="diagnostics_config_error">報告元が設定を正常に読み込めませんでした。</string>
+    <string name="diagnostics_config_unknown">読み込み済みの設定バージョンを確認できません。</string>
+    <string name="diagnostics_stale_process">スナップショットは以前のプロセス実行時のものです。</string>
+    <string name="diagnostics_snapshot_time">インストールスナップショット · %1$s</string>
+    <string name="diagnostics_snapshot_pid_time">インストールスナップショット · PID %1$d · %2$s</string>
+    <string name="diagnostics_shell_snapshot_time">起動ステージスナップショット · %1$s</string>
     <string name="diagnostics_selfcheck_missing">対応する selfcheck APK をインストールしてください。</string>
     <string name="diagnostics_launch_failed">Android が selfcheck の起動を拒否しました。</string>
     <string name="diagnostics_cancelled">観測はキャンセルされました。</string>

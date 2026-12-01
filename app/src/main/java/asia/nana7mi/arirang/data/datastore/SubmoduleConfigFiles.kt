@@ -46,7 +46,8 @@ object SubmoduleConfigFiles {
         deviceConfig: DeviceInfoPrefs.Config = DeviceInfoPrefs.loadConfig(context),
         uniqueIdentifierConfig: UniqueIdentifierPrefs.Config = UniqueIdentifierPrefs.loadConfig(context),
         sensorConfig: SensorConfigPrefs.Config = SensorConfigPrefs.loadConfig(context),
-        systemSettingConfig: SystemSettingPrefs.Config = SystemSettingPrefs.loadConfig(context)
+        systemSettingConfig: SystemSettingPrefs.Config = SystemSettingPrefs.loadConfig(context),
+        globalConfig: GlobalConfigPrefs.Config = GlobalConfigPrefs.loadConfig(context)
     ) {
         val configFileDe = configFile(context)
         val versions = HashMap<String, Long>()
@@ -84,9 +85,11 @@ object SubmoduleConfigFiles {
         }
 
         val simProperties = buildSimProperties(simConfig)
+        val perAppTimeZoneEnabled = globalConfig.perAppTimeZoneEnabled
         val configJson = JSONObject()
             .put("version", Date().time)
             .put("enabled", true)
+            .put("perAppTimeZoneEnabled", perAppTimeZoneEnabled)
             .put("globalConfigVersion", configVersion(ConfigIds.GLOBAL))
             .put("deviceInfoEnabled", deviceConfig.enabled)
             .put("devicePresetId", deviceConfig.presetId)
@@ -139,9 +142,12 @@ object SubmoduleConfigFiles {
             .put("sensorInjections", buildSensorInjections(sensorConfig))
             .put("sensorPrecisionRules", buildSensorPrecisionRules(sensorConfig))
             .put("sensorConfigVersion", configVersion(ConfigIds.SENSOR))
-            .put("systemSettingEnabled", systemSettingConfig.enabled)
-            .put("timeZoneGlobal", systemSettingConfig.timeZoneId)
-            .put("timeZoneByPackage", buildTimeZoneByPackage(systemSettingConfig))
+            .put("systemSettingEnabled", perAppTimeZoneEnabled && systemSettingConfig.enabled)
+            .put("timeZoneGlobal", if (perAppTimeZoneEnabled) systemSettingConfig.timeZoneId else "")
+            .put(
+                "timeZoneByPackage",
+                buildTimeZoneByPackage(systemSettingConfig, perAppTimeZoneEnabled = perAppTimeZoneEnabled)
+            )
             .put("systemSettingConfigVersion", configVersion(ConfigIds.SYSTEM_SETTING))
         val json = configJson.toString()
         warnIfOverConsumerLimit(configJson, json)
@@ -304,9 +310,12 @@ object SubmoduleConfigFiles {
         return array
     }
 
-    internal fun buildTimeZoneByPackage(config: SystemSettingPrefs.Config): JSONObject {
+    internal fun buildTimeZoneByPackage(
+        config: SystemSettingPrefs.Config,
+        perAppTimeZoneEnabled: Boolean = true
+    ): JSONObject {
         val map = JSONObject()
-        if (!config.enabled) return map
+        if (!perAppTimeZoneEnabled || !config.enabled) return map
         val global = config.timeZoneId
         config.perPackage.forEach { (packageName, override) ->
             when {

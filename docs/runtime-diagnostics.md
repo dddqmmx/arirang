@@ -1,6 +1,6 @@
 # 功能运行状态与主动观测
 
-首页运行状态卡片可进入功能运行状态页面。页面使用现有 Compose Material 3 主题、圆角卡片和横向选项卡，对应首页的 11 个业务功能。每个功能分别显示 Hook 安装状态和 selfcheck 配置比对状态，点击卡片展开进程、层、组件、异常以及预期值/观测值。
+首页运行状态卡片可进入功能运行状态页面。页面使用现有 Compose Material 3 主题、圆角卡片和横向筛选标签（全部/异常/已启用），对应首页的 11 个业务功能。每个功能分别显示 Hook 安装状态和 selfcheck 配置比对状态，点击卡片展开进程、层、组件、快照时间/PID、异常以及未通过项的预期值/观测值。
 
 ## 职责边界
 
@@ -13,13 +13,13 @@
 
 ## submodule 安装证据与文件交付
 
-native 使用独立的 `status/install_status` 计数策略区分未启用、完全失败、部分成功、完整安装与已知覆盖缺口。设备字段、设备/标识符/SIM 的属性读取、传感器列表和事件精度分别上报。属性层的外部 `getprop` 输出未被替换，即使进程内读取器全部安装，也明确报告降级；DRM 延用 vtable 成功、inline 降级和未安装失败的上报。
+native 使用独立的 `status/install_status` 计数策略区分未启用、完全失败、部分成功、完整安装与已知覆盖缺口。设备字段、设备/标识符/SIM 的属性读取、传感器列表和事件精度分别上报。属性层把外部 `getprop` 覆盖作为第六项安装能力，要求 `execve`、`__system_property_foreach` 和属性读取回调同时安装；缺少该能力时，即使其他进程内读取器全部安装，也报告降级。安装计数本身不证明每次调用的返回值正确；DRM 延用 vtable 成功、inline 降级和未安装失败的上报。
 
-传感器/属性安装器保留上次实际结果，重复安装返回缓存证据，避免把已经安装的 Hook 误报成失败。`preServerSpecialize` 的传感器安装也发布文件，兼容不调用后置回调的 Zygisk 环境；后置回调执行时更新为完整结果。配置快照在状态上报中保留，不从已被 move 的配置对象读取。
+传感器/属性安装器保留上次实际结果，重复安装返回缓存证据，避免把已经安装的 Hook 误报成失败。`system_server` 的 native 传感器/属性/Build 字段 Hook 由 `libarirang_system_hook.so` 统一安装并发布状态文档（`ArirangZygisk` 仅负责可选的按应用时区 CoW，不再在 `preServerSpecialize`/`postServerSpecialize` 安装或上报）。配置快照在状态上报中保留，不从已被 move 的配置对象读取。
 
 shell 按设备、标识符、SIM 的 resetprop 阶段分别记录成功/尝试计数；全失败和部分失败单独处理。shell 文档携带配置文档版本和分区版本，boot_id 不可读时使用时钟推导的启动 ID。
 
-root 创建客户端状态目录后设置 app UID/GID 和 0755，避免 umask 077 留下 root 0700 目录。spool 的 SELinux 规则补齐临时文件原子发布需要的 rename/unlink/setattr 和目录 remove_name；早期发布允许 zygote 写入这个专用状态类型。没有为 system_server/radio 开放客户端私有目录。
+root 创建客户端状态目录后设置 app UID/GID 和 0755，避免 umask 077 留下 root 0700 目录。spool 的 SELinux 规则补齐临时文件原子发布需要的 rename/unlink/setattr 和目录 remove_name。没有为 `system_server`/`radio` 开放客户端私有目录的写权限（`system_server` 仅保留读取 `config.json` 所需的 `app_data_file` 读/搜索权限）。
 
 ## 用户触发与返回
 
@@ -53,11 +53,21 @@ root 创建客户端状态目录后设置 app UID/GID 和 0755，避免 umask 07
 
 ## 判断范围
 
-安装成功、降级、失败、跳过和未知是安装证据。当前启动标识无法确认、旧启动文件、配置加载失败或原生配置版本不符都不会作为当前安装成功的证据。缺失的必要层保持未知，即使另一层报告成功。
+安装成功、降级、失败、跳过和未知是安装证据。当前启动标识无法确认、旧启动文件、生产者明确报告的配置加载失败或未知、旧进程代次快照或配置版本不符都不会作为当前安装成功的证据。缺失的必要层保持未知，即使另一层报告成功。
 
 观测比对只证明 selfcheck 应用及本次调用的接口：包括设备字段、标识符、SIM 配置、Wi-Fi、蓝牙配对列表、定位各通道、传感器列表和精度、应用可见性、VPN 隐藏、时区和语言。定位/系统设置会解析 selfcheck 的单应用覆盖；应用列表会解析默认规则、模板继承及黑白名单，并保留业务规则中的 Android/Arirang/自身豁免；传感器精度按 native 的 1 位、2 位、整数规则判断。
 
-剪贴板缺少受控测试内容时，无法被动证明允许/拒绝/询问策略；蓝牙主动扫描及部分传感器替换配置也缺少足够观测。这些条目明确显示无法验证。没有适用于 selfcheck 的配置规则时单独显示，不声明一致。没有已有 IPC 的 GMS 等进程保持缺少安装上报。实际设备的权限、ROM 和采样范围可能让其他字段无法确认。
+剪贴板缺少受控测试内容时，无法被动证明允许/拒绝/询问策略；蓝牙主动扫描（启用非 `unchangedScanResults` 时生成 `UNSUPPORTED` 未验证项）及部分传感器替换配置也缺少足够观测。已有期望项缺少观测时显示无法验证。没有适用于 selfcheck 的配置规则时单独显示，不声明一致。未建立已有 IPC 连接的生产者保持缺少安装上报。实际设备的权限、ROM 和采样范围可能让其他字段无法确认。
+
+## 已修复的诊断准确性问题（2026-11-30）
+
+以下 5 项历史审查发现的误报均已修复并补充 JVM 回归测试：
+
+1. **概览计数区分验证一致与待验证**：[RuntimeDiagnostics.kt](../app/src/main/java/asia/nana7mi/arirang/data/diagnostics/RuntimeDiagnostics.kt) 的 `FeatureDiagnosticsPolicy.overview` 严格将“验证一致”限定为已启用、无问题、Hook 汇总为 `OK` 且观测为 `MATCH` 的功能；`NOT_RUN`、`PARTIAL`、`NOT_APPLICABLE` 归入“待验证”，未启用功能不计入“验证一致”。
+2. **蓝牙扫描配置不再漏检**：[ObservationComparison.kt](../app/src/main/java/asia/nana7mi/arirang/data/diagnostics/ObservationComparison.kt) 在 `!unchangedScanResults` 时生成 `bluetooth/scanResults` 的 `UNSUPPORTED` 期望项，使其结果为 `PARTIAL` 或 `UNKNOWN`，不再误报 `MATCH`。
+3. **Xposed 上报真实配置来源、错误与分区版本**：[ConfigStore.kt](../app/src/main/java/asia/nana7mi/arirang/hook/config/ConfigStore.kt) 记录各配置的真实来源、读取错误与显式 `lastModified` 版本，[StatusReporter.kt](../app/src/main/java/asia/nana7mi/arirang/hook/status/StatusReporter.kt) 据此写入 `config` 字段并在配置状态变化时补发；未加载到配置信息时上报 `unknown`，由 [RuntimeDiagnostics.kt](../app/src/main/java/asia/nana7mi/arirang/data/diagnostics/RuntimeDiagnostics.kt) 标记为 `CONFIG_UNKNOWN`。
+4. **首页状态卡片不再使用残留 `config.json` 伪造版本或宣称全部正常**：[HomeFragment.kt](../app/src/main/java/asia/nana7mi/arirang/ui/fragment/HomeFragment.kt) 通过 `SubmoduleVersionResolver` 仅采信进程环境变量或当前启动且携带 `moduleVersion` 的状态文档；[StatusCard.kt](../app/src/main/java/asia/nana7mi/arirang/ui/component/home/StatusCard.kt) 文案改为“框架已连接 · 已检测到子模块”。
+5. **保留 PID 并显式呈现快照性质**：[RuntimeStatusDocument.kt](../app/src/main/java/asia/nana7mi/arirang/data/status/RuntimeStatusDocument.kt) 解析并保留 `process.pid`，[RuntimeDiagnostics.kt](../app/src/main/java/asia/nana7mi/arirang/data/diagnostics/RuntimeDiagnostics.kt) 检测同生产者跨层旧 PID 代次及管理端自身旧 PID（标为 `STALE_PROCESS`，一次性 `shell` 阶段豁免），[RuntimeStatusScreen.kt](../app/src/main/java/asia/nana7mi/arirang/ui/screen/status/RuntimeStatusScreen.kt) 在每条 Hook 证据下展示安装快照时间与 PID。
 
 ## 验证
 

@@ -1,6 +1,7 @@
 #include "sensor_vtable_patch.hpp"
 
 #include "hook/inline_hook.hpp"
+#include "hook/symbol_resolver.hpp"
 #include "logging.hpp"
 #include "path_utils.hpp"
 #include "proc_maps.hpp"
@@ -344,12 +345,12 @@ int32_t hook_on_transact(void *self, uint32_t code, const void *data, void *repl
 } // namespace
 
 bool install_on_transact_hook(void *libsensor) {
-    if (libsensor == nullptr) {
-        log_warn("sensor_spoofer: libsensor handle null, skipping onTransact hook");
-        return false;
+    constexpr const char *kOnTransactSym =
+        "_ZN7android14BnSensorServer10onTransactEjRKNS_6ParcelEPS1_j";
+    void *on_transact = resolve_symbol_exact("libsensor.so", kOnTransactSym);
+    if (on_transact == nullptr && libsensor != nullptr) {
+        on_transact = dlsym(libsensor, kOnTransactSym);
     }
-
-    void *on_transact = dlsym(libsensor, "_ZN7android14BnSensorServer10onTransactEjRKNS_6ParcelEPS1_j");
     if (on_transact == nullptr) {
         log_warn("sensor_spoofer: failed to resolve BnSensorServer::onTransact");
         return false;

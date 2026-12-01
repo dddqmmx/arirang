@@ -1,6 +1,7 @@
 package asia.nana7mi.arirang.hook.status
 
 import asia.nana7mi.arirang.data.config.ConfigIds
+import asia.nana7mi.arirang.data.status.FeatureIds
 import asia.nana7mi.arirang.data.status.StatusComponents
 import asia.nana7mi.arirang.data.status.StatusProducers as Producers
 import asia.nana7mi.arirang.data.status.StatusState
@@ -9,6 +10,7 @@ import asia.nana7mi.arirang.hook.api.HookPackageParam
 import asia.nana7mi.arirang.hook.api.HookRegistry
 import asia.nana7mi.arirang.hook.clipboard.FuckClipboard
 import asia.nana7mi.arirang.hook.location.FuckLocation
+import asia.nana7mi.arirang.hook.process.FuckProcess
 import asia.nana7mi.arirang.hook.settings.FuckSettingsProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -212,6 +214,13 @@ class HookStatusRecorderTest {
     @Test
     fun clipboardMapsToItsOwnFeature() {
         assertEquals(ConfigIds.CLIPBOARD, StatusProducers.featureFor(FuckClipboard()))
+    }
+
+    @Test
+    fun fuckProcessMapsToCoreNotPackageList() {
+        val processModule = FuckProcess()
+        assertEquals(FeatureIds.CORE, StatusProducers.featureFor(processModule))
+        assertEquals("runtime_config", StatusProducers.componentFor(processModule))
     }
 
     @Test

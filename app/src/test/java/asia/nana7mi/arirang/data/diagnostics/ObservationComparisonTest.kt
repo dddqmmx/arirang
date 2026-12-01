@@ -46,6 +46,14 @@ class ObservationComparisonTest {
         assertEquals(Verification.MATCH, ObservationComparison.feature(locale, localeRules, report(*observed)).state)
         val exempt = config("""{"enabled":true,"perPackage":{"${SelfCheckContract.PACKAGE}":{"enabled":false}},"languageTag":"en-US"}""")
         assertTrue(DiagnosticExpectations.build(ConfigIds.SYSTEM_SETTING, exempt).isEmpty())
+
+        val tzConfig = config("""{"enabled":true,"timeZoneId":"Asia/Tokyo","languageTag":"ja-JP"}""")
+        val tzDisabledRules = DiagnosticExpectations.build(ConfigIds.SYSTEM_SETTING, tzConfig, perAppTimeZoneEnabled = false)
+        assertFalse(tzDisabledRules.any { it.key.startsWith("system_setting/timeZoneId/") })
+        assertTrue(tzDisabledRules.any { it.key.startsWith("system_setting/languageTag/") })
+
+        val tzEnabledRules = DiagnosticExpectations.build(ConfigIds.SYSTEM_SETTING, tzConfig, perAppTimeZoneEnabled = true)
+        assertTrue(tzEnabledRules.any { it.key.startsWith("system_setting/timeZoneId/") })
     }
 
     @Test fun packageFilteringAllowsBuiltInExemptionsAndInheritsTemplateParents() {
@@ -108,6 +116,41 @@ class ObservationComparisonTest {
 
         val bt = config("""{"enabled":true,"deviceName":"Pixel","unchangedConnectedDevices":true,"unchangedScanResults":false}""")
         val btRules = DiagnosticExpectations.build(ConfigIds.BLUETOOTH, bt)
-        assertEquals(listOf("bluetooth/deviceName"), btRules.map { it.key })
+        assertEquals(listOf("bluetooth/deviceName", "bluetooth/scanResults"), btRules.map { it.key })
+        assertEquals(ComparisonKind.UNSUPPORTED, btRules.last().kind)
+    }
+
+    @Test fun bluetoothScanProtectionCannotReportMatchWithoutScanEvidence() {
+        val bt = config(
+            """{"enabled":true,"deviceName":"configured","unchangedConnectedDevices":true,"unchangedScanResults":false,"hideScanResults":true}"""
+        )
+        val rules = DiagnosticExpectations.build(ConfigIds.BLUETOOTH, bt)
+        val result = ObservationComparison.feature(
+            bt,
+            rules,
+            report(Observation.value("bluetooth/deviceName", "configured"))
+        )
+        assertEquals(Verification.PARTIAL, result.state)
+        assertEquals(listOf(Verification.MATCH, Verification.UNKNOWN), result.rows.map { it.state })
+
+        val scanOnly = config(
+            """{"enabled":true,"deviceName":"","unchangedConnectedDevices":true,"unchangedScanResults":false,"hideScanResults":true}"""
+        )
+        val scanOnlyResult = ObservationComparison.feature(
+            scanOnly,
+            DiagnosticExpectations.build(ConfigIds.BLUETOOTH, scanOnly),
+            report()
+        )
+        assertEquals(Verification.UNKNOWN, scanOnlyResult.state)
+
+        val nameOnly = config(
+            """{"enabled":true,"deviceName":"configured","unchangedConnectedDevices":true,"unchangedScanResults":true}"""
+        )
+        val nameOnlyResult = ObservationComparison.feature(
+            nameOnly,
+            DiagnosticExpectations.build(ConfigIds.BLUETOOTH, nameOnly),
+            report(Observation.value("bluetooth/deviceName", "configured"))
+        )
+        assertEquals(Verification.MATCH, nameOnlyResult.state)
     }
 }

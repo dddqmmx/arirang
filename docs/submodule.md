@@ -1,39 +1,41 @@
 # Native Submodule (`arirang-submodule`)
 
-`arirang-submodule` is an optional Zygisk native companion extension for Arirang.
+`arirang-submodule` is an optional native companion extension for Arirang (with opt-in Zygisk support only when Per-App Time Zone is explicitly enabled).
 
 ---
 
 ## Architectural Purpose
 
 While the core of Arirang is an LSPosed module that intercepts framework operations inside `system_server` and provider processes, certain platform behaviors either:
-1. Do not cross an IPC boundary (they resolve purely in-process inside the calling application), or
-2. Are queried via native libc/Bionic interfaces before Java code runs or outside the reach of Java reflection.
+1. Are queried via native libc/Bionic or C++ Binder interfaces inside system providers (`SensorService`, `SystemProperties`, Widevine DRM HAL) outside the reach of Java reflection, or
+2. (Opt-in only) Do not cross an IPC boundary at all (`persist.sys.timezone` shared-memory property reads inside ordinary apps).
 
-`arirang-submodule` acts as the native layer bridging these gaps without violating Arirang's core philosophy.
+`arirang-submodule` bridges these gaps while keeping ordinary app processes completely untouched by default.
 
 ---
 
 ## Core Design Principles
 
-### 1. Minimal In-App Residency
-Arirang strictly adheres to the rule: **do not keep resident code or ongoing hooks inside arbitrary third-party applications**.
-- Ordinary applications only experience Zygisk execution during process birth (`postAppSpecialize`).
-- Once necessary process-local state setup is completed, Zygisk calls `api->setOption(DLCLOSE_MODULE_LIBRARY)`.
-- After specialize returns, `/proc/<pid>/maps` contains no Arirang `.so`, executable trampolines, or hooking framework artifacts.
+### 1. Zero Ordinary-App Contact by Default
+Arirang strictly adheres to the rule: **do not touch ordinary third-party application processes by default**.
+- The packaged module zip contains **no** `zygisk/arm64-v8a.so`.
+- System-provider native hooks (`SensorService`, `Build` fields, libc `SystemProperties`, and `execve` `getprop`) are built into a standalone non-Zygisk library `lib/libarirang_system_hook.so`, staged by `post-fs-data.sh` to `/data/misc/arirang/libarirang_system_hook.so`, and loaded **exclusively** by Arirang's LSPosed module inside `system_server` (UID 1000) and `com.android.phone` (UID 1001).
+- As a result, when **Per-App Time Zone** is off (the default), Zygisk never loads any Arirang `.so` into ordinary apps — no `onLoad`, no `preAppSpecialize`, and no `DLCLOSE`.
 
 ### 2. Provider-Side Interception Over Client-Side Hooking
 Whenever possible, interception is performed at the service provider:
 - Telephony hooks live inside `com.android.phone` (which legitimately hosts telephony state).
 - Sensor hooks live inside `system_server`'s `libsensor` / `SensorService`.
-- Build and system property overrides are managed through `resetprop` or system-server hooks.
+- Widevine DRM hooks live inside the vendor Widevine HAL (`libarirang_drm_hook.so`).
+- Build and system property overrides are managed through `resetprop` and system-provider native hooks.
 
-### 3. Anonymous Copy-on-Write (CoW) Memory Virtualization
-For in-process platform properties like `persist.sys.timezone`:
-- Android maps SELinux property context nodes (`/dev/__properties__/u:object_r:...`) with `MAP_SHARED, PROT_READ` across all processes.
-- Instead of installing inline hooks or PLT trampolines in libc (which are easily detected via memory checksums or `/proc/self/mem` checks), `arirang-submodule` replaces the property VMA with a private anonymous mapping (`MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED`) at the exact same virtual address.
-- It patches the `prop_info` structure's `value` and atomic `serial` top-byte length field in-place, then re-protects the page to `PROT_READ`.
-- This ensures all standard Bionic readers (`__system_property_get`, `__system_property_find`, `read_callback`) and libcore suppliers seamlessly read the spoofed value while global shared memory remains untouched.
+### 3. Opt-In Anonymous Copy-on-Write (CoW) for Per-App Time Zone
+For in-process platform properties like `persist.sys.timezone` (which Android maps directly from `/dev/__properties__` without any system-service IPC):
+- The timezone-only Zygisk library is shipped dormant at `lib/libarirang_zygisk_tz.so`.
+- Only when the user enables **Per-App Time Zone** in **Advanced Settings** and reboots does `post-fs-data.sh` stage it into `$MODDIR/zygisk/arm64-v8a.so`. Turning the switch off and rebooting removes `$MODDIR/zygisk/arm64-v8a.so` again.
+- **Boot-order note**: `ReZygisk` / `ZygiskNext` and Arirang execute their `post-fs-data.sh` scripts in an unspecified order. If the Zygisk daemon scans `$MODDIR/zygisk/` before Arirang's `post-fs-data.sh` stages or removes `arm64-v8a.so`, toggling **Per-App Time Zone** takes effect after one additional reboot.
+- When enabled, instead of installing inline hooks or PLT trampolines in libc, the library replaces the property VMA with a private anonymous mapping (`MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED`) at the exact same virtual address, patches `prop_info` in-place, re-protects the page to `PROT_READ`, clears Java/ICU caches, and immediately requests `DLCLOSE_MODULE_LIBRARY`.
+- This ensures all standard Bionic readers (`__system_property_get`, `__system_property_find`, `read_callback`) and libcore suppliers read the spoofed value while global shared memory remains untouched.
 
 ---
 

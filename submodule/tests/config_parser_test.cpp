@@ -31,6 +31,7 @@ std::string representative_document() {
         "uniqueIdentifierConfigVersion": 12,
         "bluetoothConfigVersion": 14,
         "packageListConfigVersion": 15,
+        "perAppTimeZoneEnabled": true,
         "systemSettingEnabled": true,
         "timeZoneGlobal": "Asia/Shanghai",
         "timeZoneByPackage": {"com.example.app": "America/New_York", "com.example.optout": ""},
@@ -91,6 +92,7 @@ ARIRANG_TEST(parser_accepts_a_representative_document) {
     EXPECT_EQ(config.bluetooth_config_version, 14LL);
     EXPECT_EQ(config.package_list_config_version, 15LL);
 
+    EXPECT_TRUE(config.per_app_time_zone_enabled);
     EXPECT_TRUE(config.system_setting_enabled);
     EXPECT_EQ(config.time_zone_global, std::string("Asia/Shanghai"));
     EXPECT_EQ(config.time_zone_by_package.size(), size_t{2});
@@ -133,6 +135,7 @@ ARIRANG_TEST(parser_defaults_match_the_app_default_preset) {
     const Config &config = parsed.config;
     EXPECT_FALSE(config.enabled);
     EXPECT_FALSE(config.device_info_enabled);
+    EXPECT_FALSE(config.per_app_time_zone_enabled);
     EXPECT_EQ(config.build_brand, std::string("google"));
     EXPECT_EQ(config.build_manufacturer, std::string("Google"));
     EXPECT_EQ(config.build_model, std::string("Pixel 8 Pro"));

@@ -76,4 +76,60 @@ class SimHookAdaptationTest {
             rewritten
         )
     }
+
+    @Test
+    fun writeProofTelephonyProperties_snapshotsPerKeyBypassesNativeAndUpgradesEarlyBootValues() {
+        val realProps = mutableMapOf(
+            "gsm.sim.operator.iso-country" to "cn,",
+            "gsm.sim.operator.numeric" to "46000,",
+            "gsm.sim.operator.alpha" to "",
+            "gsm.operator.iso-country" to "cn,",
+            "gsm.operator.numeric" to "46000,",
+            "gsm.operator.alpha" to ""
+        )
+        var nativeBypassActive = false
+        var config: SimHookConfig? = enabledConfig(profiles = mapOf(0 to slot0))
+        val hooks = SimSystemPropertyHooks(
+            currentConfig = { config },
+            profileForTelephonyManager = { null },
+            profileForSlot = { slot, fallback -> config?.let { resolveSimProfileBySlot(it, slot, fallback) } },
+            readProperty = { key ->
+                // Simulate NativeSystemBridge returning spoofed value unless bypass is active.
+                if (nativeBypassActive) realProps[key].orEmpty() else "SPOOFED_BOOT"
+            },
+            writeProperty = { key, value -> realProps[key] = value },
+            withoutNativeSpoofing = { block ->
+                nativeBypassActive = true
+                try {
+                    block()
+                } finally {
+                    nativeBypassActive = false
+                }
+            }
+        )
+
+        // Simulate baseband writing 1 key BEFORE writeProofTelephonyProperties() first runs.
+        hooks.recordIncomingPropertyWrite("gsm.operator.numeric", "46001,", "46705")
+
+        // First proof write must still snapshot the remaining 5 keys (not skip because map non-empty),
+        // and must read real values under withoutNativeSpoofing rather than "SPOOFED_BOOT".
+        hooks.writeProofTelephonyProperties()
+        assertEquals("kp", realProps["gsm.sim.operator.iso-country"])
+        assertEquals("46705", realProps["gsm.operator.numeric"])
+        assertEquals("Koryolink", realProps["gsm.sim.operator.alpha"])
+
+        // Later baseband initializes alpha after early-boot "" snapshot: must upgrade saved original.
+        hooks.recordIncomingPropertyWrite("gsm.sim.operator.alpha", "CMCC,", "Koryolink")
+        hooks.recordIncomingPropertyWrite("gsm.operator.alpha", "CMCC,", "Koryolink")
+
+        // Disabling SIM spoofing restores every key to its real/upgraded baseband value.
+        config = null
+        hooks.writeProofTelephonyProperties()
+        assertEquals("cn,", realProps["gsm.sim.operator.iso-country"])
+        assertEquals("46000,", realProps["gsm.sim.operator.numeric"])
+        assertEquals("CMCC,", realProps["gsm.sim.operator.alpha"])
+        assertEquals("cn,", realProps["gsm.operator.iso-country"])
+        assertEquals("46001,", realProps["gsm.operator.numeric"])
+        assertEquals("CMCC,", realProps["gsm.operator.alpha"])
+    }
 }

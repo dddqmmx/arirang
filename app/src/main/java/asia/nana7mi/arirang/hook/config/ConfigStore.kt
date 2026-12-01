@@ -1,10 +1,18 @@
 package asia.nana7mi.arirang.hook.config
 
 import android.os.SystemClock
+import asia.nana7mi.arirang.data.config.ConfigIds
+import asia.nana7mi.arirang.data.status.StatusConfigInfo
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class ConfigCacheStatus(
+    val source: String,
+    val error: String,
+    val version: Long?
+)
 
 /**
  * The current value of one config, for this process.
@@ -51,6 +59,17 @@ internal object Configs {
 
     private val caches = ConcurrentHashMap<String, ConfigCache>()
 
+    @Volatile
+    private var statusListener: ((String) -> Unit)? = null
+
+    fun setStatusListener(listener: (String) -> Unit) {
+        statusListener = listener
+    }
+
+    internal fun notifyStatusChanged(configId: String) {
+        statusListener?.invoke(configId)
+    }
+
     fun cacheFor(spec: ConfigSpec<*>): ConfigCache {
         caches[spec.id]?.let { return it }
         val created = ConfigCache(spec.id, spec)
@@ -60,6 +79,62 @@ internal object Configs {
         // from inside its own mapping function.
         created.warm()
         return created
+    }
+
+    fun refreshAll() {
+        caches.values.forEach { cache ->
+            runCatching { cache.candidates(force = true) }
+        }
+    }
+
+    fun buildConfigInfo(featureIds: Collection<String>): StatusConfigInfo =
+        buildConfigInfo(featureIds.distinct().associateWith { caches[it]?.diagnosticStatus() })
+
+    internal fun buildConfigInfo(statuses: Map<String, ConfigCacheStatus?>): StatusConfigInfo {
+        val observed = statuses.values.filterNotNull()
+        if (observed.isEmpty()) {
+            return StatusConfigInfo(
+                source = "unknown",
+                error = "unknown",
+                documentVersion = 0L,
+                sections = emptyMap()
+            )
+        }
+        val sources = observed.map { it.source }.filter { it != "none" && it != "unknown" }.distinct()
+        val source = when (sources.size) {
+            0 -> if (observed.any { it.source == "none" }) "none" else "unknown"
+            1 -> sources[0]
+            else -> "mixed"
+        }
+        val hasSuccess = observed.any { it.error == "none" }
+        val readError = observed.firstOrNull { it.error == "read-error" }?.error
+        val error = when {
+            readError != null -> readError
+            hasSuccess -> "none"
+            else -> observed.firstOrNull { it.error != "none" }?.error ?: "none"
+        }
+        val sections = buildMap {
+            statuses.forEach { (featureId, status) ->
+                if (status != null && status.error == "none" && status.version != null) {
+                    put(sectionName(featureId), status.version)
+                }
+            }
+        }
+        return StatusConfigInfo(
+            source = source,
+            error = error,
+            documentVersion = sections.values.maxOrNull() ?: 0L,
+            sections = sections
+        )
+    }
+
+    internal fun sectionName(feature: String): String = when (feature) {
+        ConfigIds.DEVICE_INFO -> "deviceInfo"
+        ConfigIds.UNIQUE_IDENTIFIER -> "uniqueIdentifier"
+        ConfigIds.PACKAGE_LIST -> "packageList"
+        ConfigIds.VPN_STATUS -> "vpnStatus"
+        ConfigIds.SYSTEM_SETTING -> "systemSetting"
+        else -> feature
     }
 }
 
@@ -77,6 +152,27 @@ internal class ConfigCache(
     /** The candidates in arbitration order; the first the decoder accepts is the value. */
     @Volatile
     private var ordered: List<ConfigValues> = emptyList()
+
+    @Volatile
+    private var lastError: String = "not-loaded"
+
+    @Volatile
+    private var lastPublishedStatus: ConfigCacheStatus? = null
+
+    fun diagnosticStatus(): ConfigCacheStatus {
+        val top = ordered.firstOrNull()
+        return if (top != null) {
+            val source = when {
+                top.sourceId.startsWith("snapshot:") -> "service-snapshot"
+                top.sourceId.startsWith("prefs:") -> "remote-prefs"
+                top.sourceId.startsWith("property:") -> "system-property"
+                else -> "unknown"
+            }
+            ConfigCacheStatus(source = source, error = "none", version = top.explicitVersion())
+        } else {
+            ConfigCacheStatus(source = "none", error = lastError, version = null)
+        }
+    }
 
     /**
      * When [ordered] was last read, relative to the uptime clock.
@@ -156,9 +252,15 @@ internal class ConfigCache(
     private fun reload(force: Boolean) {
         if (!LOADING.get().add(id)) return
         try {
+            var hadFailure = false
             val candidates = spec.sources.mapNotNull { source ->
-                runCatching { source.read(force)?.canonicalised(spec.canonicalKeys) }
+                runCatching {
+                    source.read(force)
+                        ?.canonicalised(spec.canonicalKeys)
+                        ?.withSource(source.id)
+                }
                     .onFailure { failure ->
+                        hadFailure = true
                         // Logging reads the hook-log config, and this may be that config's own
                         // first read: a spec warms while its object is still being initialised,
                         // so a re-entrant read finds a null INSTANCE and throws. A dropped log
@@ -172,9 +274,18 @@ internal class ConfigCache(
                     }
                     .getOrNull()
             }
-            spec.arbitration.order(candidates)
-                .takeIf { it.isNotEmpty() }
-                ?.let { ordered = it }
+            val next = spec.arbitration.order(candidates)
+            if (next.isNotEmpty()) {
+                ordered = next
+                lastError = "none"
+            } else {
+                lastError = if (hadFailure) "read-error" else "unavailable"
+            }
+            val currentStatus = diagnosticStatus()
+            if (currentStatus != lastPublishedStatus) {
+                lastPublishedStatus = currentStatus
+                Configs.notifyStatusChanged(id)
+            }
         } finally {
             LOADING.get().remove(id)
         }

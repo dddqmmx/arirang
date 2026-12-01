@@ -21,6 +21,7 @@ class SubmoduleConfigFilesTest {
     fun configJson_allKnownKeys_present() {
         val requiredKeys = setOf(
             "version", "enabled",
+            "perAppTimeZoneEnabled",
             "globalConfigVersion",
             "deviceInfoEnabled", "devicePresetId", "deviceInfoConfigVersion",
             "buildBrand", "buildManufacturer", "buildModel", "buildDevice",
@@ -233,6 +234,23 @@ class SubmoduleConfigFilesTest {
         assertEquals(0, SubmoduleConfigFiles.buildTimeZoneByPackage(config).length())
     }
 
+    @Test
+    fun timeZoneByPackage_advancedToggleOffEmitsEmptyMap() {
+        val config = SystemSettingPrefs.Config(
+            enabled = true,
+            timeZoneId = "Asia/Shanghai",
+            perPackage = mapOf(
+                "com.example.explicit" to SystemSettingPrefs.Override(
+                    enabled = true, timeZoneId = "Europe/London"
+                )
+            )
+        )
+        assertEquals(
+            0,
+            SubmoduleConfigFiles.buildTimeZoneByPackage(config, perAppTimeZoneEnabled = false).length()
+        )
+    }
+
     private fun buildMinimalConfigJson(): JSONObject {
         val defaultProfile = SimProfile(
             slotIndex = 0, subId = 1,
@@ -299,6 +317,7 @@ class SubmoduleConfigFilesTest {
         return JSONObject()
             .put("version", 1L)
             .put("enabled", true)
+            .put("perAppTimeZoneEnabled", false)
             .put("globalConfigVersion", 1L)
             .put("deviceInfoEnabled", deviceEnabled)
             .put("devicePresetId", "")

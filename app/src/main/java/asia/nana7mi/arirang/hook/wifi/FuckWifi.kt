@@ -19,6 +19,7 @@ class FuckWifi : BaseHookModule(
     override fun isEnabled(): Boolean = currentConfig().enabled
 
     override fun onHook(param: HookPackageParam) {
+        WifiConfig.store
         runCatching {
             HookLog.i(
                 HookLog.Module.WIFI,

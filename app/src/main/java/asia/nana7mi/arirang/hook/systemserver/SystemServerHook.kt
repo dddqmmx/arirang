@@ -31,8 +31,8 @@ class SystemServerHook : BaseHookModule(matchSystem = true) {
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>()))
 
     override fun onHook(param: HookPackageParam) {
-        try {
-            if (systemReadyHooked.compareAndSet(false, true)) {
+        if (systemReadyHooked.compareAndSet(false, true)) {
+            runCatching {
                 val amsClass = HookBridge.findClass("com.android.server.am.ActivityManagerService", param.classLoader)
 
                 // Search for systemReady method that takes a Runnable as its first parameter
@@ -72,17 +72,21 @@ class SystemServerHook : BaseHookModule(matchSystem = true) {
                         }
                     }
                 )
+            }.onFailure { t ->
+                systemReadyHooked.set(false)
+                HookLog.e(HookLog.Module.CORE, "systemReady hook failed", t)
             }
-
-            hookBluetoothManagerWhenPublished()
-            // Android 17 migration: keep Java SystemProperties hook disabled (handled natively by submodule).
-            // val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", param.classLoader)
-            // hookSystemProperties(systemPropertiesClass)
-
-        } catch (t: Throwable) {
-            systemReadyHooked.set(false)
-            HookLog.e(HookLog.Module.CORE, "systemReady hook failed", t)
         }
+
+        runCatching {
+            hookBluetoothManagerWhenPublished()
+        }.onFailure { t ->
+            bluetoothManagerWatched.set(false)
+            HookLog.e(HookLog.Module.BLUETOOTH, "bluetooth_manager watcher failed", t)
+        }
+        // Android 17 migration: keep Java SystemProperties hook disabled (handled natively by submodule).
+        // val systemPropertiesClass = HookBridge.findClass("android.os.SystemProperties", param.classLoader)
+        // hookSystemProperties(systemPropertiesClass)
     }
 
     /**
@@ -122,38 +126,39 @@ class SystemServerHook : BaseHookModule(matchSystem = true) {
 
     private fun hookBluetoothManagerBinder(binderClass: Class<*>): Boolean {
         if (!hookedBluetoothBinders.add(binderClass)) return true
-        var hookedName = 0
-        var hookedAddress = 0
-        binderClass.declaredMethods.forEach { method ->
-            when {
-                method.name == "getName" && method.returnType == String::class.java -> {
-                    HookBridge.hookMethod(method, BluetoothConfig.deviceName.after(
-                        where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
-                    ) { config ->
-                        // Android 17 ServerBinder.getName() catches BluetoothPermissionException
-                        // and returns null rather than rethrowing; preserve null denials.
-                        if (result == null) return@after
-                        result = config.deviceName
-                        HookLog.d(HookLog.Module.BLUETOOTH, "spoof ${binderClass.simpleName}.getName()")
-                    })
-                    hookedName++
-                }
-
-                method.name == "getAddress" && method.returnType == String::class.java -> {
-                    HookBridge.hookMethod(method, BluetoothConfig.enabled.after(
-                        where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
-                    ) {
-                        if (result == null) return@after
-                        result = SPOOFED_LOCAL_MAC
-                        HookLog.d(HookLog.Module.BLUETOOTH, "spoof ${binderClass.simpleName}.getAddress()")
-                    })
-                    hookedAddress++
-                }
-            }
+        val nameMethods = binderClass.declaredMethods.filter { method ->
+            method.name == "getName" && method.returnType == String::class.java
         }
-        val ok = hookedName > 0 && hookedAddress > 0
-        if (!ok) hookedBluetoothBinders.remove(binderClass)
-        return ok
+        val addressMethods = binderClass.declaredMethods.filter { method ->
+            method.name == "getAddress" && method.returnType == String::class.java
+        }
+        if (nameMethods.isEmpty() || addressMethods.isEmpty()) {
+            hookedBluetoothBinders.remove(binderClass)
+            return false
+        }
+
+        nameMethods.forEach { method ->
+            HookBridge.hookMethod(method, BluetoothConfig.deviceName.after(
+                where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
+            ) { config ->
+                // Android 17 ServerBinder.getName() catches BluetoothPermissionException
+                // and returns null rather than rethrowing; preserve null denials.
+                if (result == null) return@after
+                result = config.deviceName
+                HookLog.d(HookLog.Module.BLUETOOTH, "spoof ${binderClass.simpleName}.getName()")
+            })
+        }
+
+        addressMethods.forEach { method ->
+            HookBridge.hookMethod(method, BluetoothConfig.enabled.after(
+                where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
+            ) {
+                if (result == null) return@after
+                result = SPOOFED_LOCAL_MAC
+                HookLog.d(HookLog.Module.BLUETOOTH, "spoof ${binderClass.simpleName}.getAddress()")
+            })
+        }
+        return true
     }
 
     private fun hookBluetoothManagerService(bmsClass: Class<*>) {

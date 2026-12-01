@@ -57,10 +57,11 @@ internal class GmsAdvertisingIdHooks(
         if (code != ADS_IDENTIFIER_GET_ID_TRANSACTION) return
 
         val binder = param.thisObject as? Binder
-        if (binder != null && binder.interfaceDescriptor != ADS_IDENTIFIER_DESCRIPTOR) return
+        val descriptor = binder?.interfaceDescriptor
+        if (descriptor != null && descriptor != ADS_IDENTIFIER_DESCRIPTOR) return
 
         val data = param.args.getOrNull(1) as? Parcel ?: return
-        if (binder == null && !data.matchesInterfaceToken(ADS_IDENTIFIER_DESCRIPTOR)) return
+        if (descriptor == null && !data.matchesInterfaceToken(ADS_IDENTIFIER_DESCRIPTOR)) return
 
         val gaid = currentConfig().gaid.takeIf { it.isNotBlank() } ?: return
         val reply = param.args.getOrNull(2) as? Parcel ?: return

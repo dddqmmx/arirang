@@ -23,7 +23,6 @@ SensorSpooferResult last_install_result;
 } // namespace
 
 SensorSpooferResult install_sensor_spoofer(
-    zygisk::Api *api,
     JNIEnv * /*env*/,
     const Config &config,
     bool should_spoof_system_server
@@ -40,10 +39,6 @@ SensorSpooferResult install_sensor_spoofer(
 
     if (!should_spoof_system_server) {
         log_info("sensor_spoofer: not system_server, skipping");
-        return result;
-    }
-    if (api == nullptr) {
-        log_warn("sensor_spoofer: missing Zygisk API, skipping");
         return result;
     }
     initialize_runtime_config(config);
@@ -66,10 +61,13 @@ SensorSpooferResult install_sensor_spoofer(
     }
     result.bridge = true;
 
+    // Best-effort dlopen fallback for processes in the default linker namespace;
+    // when loaded from an isolated classloader namespace, the hook installers
+    // resolve symbols directly from the already-loaded libsensor.so via
+    // dl_iterate_phdr.
     void *libsensor = dlopen("libsensor.so", RTLD_NOW | RTLD_GLOBAL);
     if (libsensor == nullptr) {
-        log_warn(std::string("sensor_spoofer: dlopen libsensor.so failed: ") + dlerror());
-        return result;
+        log_info("sensor_spoofer: dlopen libsensor.so unavailable in this namespace; using dl_iterate_phdr");
     }
 
     // Precision reduction hooks BitTube::sendObjects (the sensor-event write

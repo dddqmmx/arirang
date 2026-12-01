@@ -171,6 +171,7 @@ val moduleLibrarySources = listOf(
     "resetprop.sh",
     "staging.sh",
     "status.sh",
+    "system_hook.sh",
     "vendor_bind.sh",
     "widevine.sh"
 )
@@ -178,18 +179,21 @@ val packagedModuleFiles = setOf(
     "module.prop",
     "post-fs-data.sh",
     "service.sh",
+    "uninstall.sh",
     "sepolicy.rule",
     "lib/common.sh",
     "lib/resetprop.sh",
     "lib/staging.sh",
     "lib/status.sh",
+    "lib/system_hook.sh",
     "lib/vendor_bind.sh",
     "lib/widevine.sh",
-    "zygisk/arm64-v8a.so",
+    "lib/libarirang_system_hook.so",
+    "lib/libarirang_zygisk_tz.so",
     "lib/libarirang_drm_hook.so",
     "bin/arirang_injector"
 )
-val packagedModuleDirectories = setOf("bin/", "lib/", "zygisk/")
+val packagedModuleDirectories = setOf("bin/", "lib/")
 
 val configureNative by tasks.registering(Exec::class) {
     inputs.files(fileTree("src/main/cpp"))
@@ -241,6 +245,7 @@ val buildNative by tasks.registering(Exec::class) {
     inputs.files(fileTree("src/main/cpp"))
     inputs.file("CMakeLists.txt")
     outputs.files(
+        nativeBuildDir.map { it.file("libarirang_system_hook.so") },
         nativeBuildDir.map { it.file("libarirang_zygisk.so") },
         nativeBuildDir.map { it.file("libarirang_drm_hook.so") },
         nativeBuildDir.map { it.file("arirang_injector") }
@@ -261,6 +266,7 @@ val stageModule by tasks.registering(Sync::class) {
             file("module/module.prop"),
             file("module/post-fs-data.sh"),
             file("module/service.sh"),
+            file("module/uninstall.sh"),
             file("module/sepolicy.rule")
         ) + moduleLibrarySources.map { file("module/lib/$it") }
         sourceFiles.forEach { source ->
@@ -269,6 +275,7 @@ val stageModule by tasks.registering(Sync::class) {
             }
         }
         listOf(
+            nativeBuildDir.get().file("libarirang_system_hook.so").asFile,
             nativeBuildDir.get().file("libarirang_zygisk.so").asFile,
             nativeBuildDir.get().file("libarirang_drm_hook.so").asFile,
             nativeBuildDir.get().file("arirang_injector").asFile
@@ -305,6 +312,10 @@ val stageModule by tasks.registering(Sync::class) {
         into("")
         filePermissions { unix("rwxr-xr-x") }
     }
+    from("module/uninstall.sh") {
+        into("")
+        filePermissions { unix("rwxr-xr-x") }
+    }
     from("module/sepolicy.rule") {
         into("")
         filePermissions { unix("rw-r--r--") }
@@ -313,12 +324,20 @@ val stageModule by tasks.registering(Sync::class) {
         into("lib")
         filePermissions { unix("rw-r--r--") }
     }
-    from(nativeBuildDir.map { it.file("libarirang_zygisk.so") }) {
-        into("zygisk")
+    // System-only native hook library staged by post-fs-data.sh into
+    // /data/misc/arirang and loaded exclusively inside system_server and
+    // com.android.phone via NativeSystemBridge.
+    from(nativeBuildDir.map { it.file("libarirang_system_hook.so") }) {
+        into("lib")
         filePermissions { unix("rw-r--r--") }
-        // Root managers discover the Zygisk library by ABI-specific filename.
-        // Do not rename this to the CMake target name.
-        rename { "arm64-v8a.so" }
+    }
+    // Optional per-app time zone Zygisk library. Deliberately NOT packaged under
+    // zygisk/ so Zygisk never loads it into ordinary apps by default; post-fs-data.sh
+    // stages it into $MODDIR/zygisk/arm64-v8a.so only when perAppTimeZoneEnabled=true.
+    from(nativeBuildDir.map { it.file("libarirang_zygisk.so") }) {
+        into("lib")
+        filePermissions { unix("rw-r--r--") }
+        rename { "libarirang_zygisk_tz.so" }
     }
     // Hook .so is staged inside the module's own private directory and
     // bind-mounted into a vendor library path at post-fs-data, so it is
@@ -347,7 +366,7 @@ val packageModule by tasks.registering(Zip::class) {
     from(stageDir) {
         eachFile {
             val executable = path == "post-fs-data.sh" || path == "service.sh" ||
-                path == "bin/arirang_injector"
+                path == "uninstall.sh" || path == "bin/arirang_injector"
             permissions {
                 unix(if (executable) "rwxr-xr-x" else "rw-r--r--")
             }

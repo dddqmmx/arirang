@@ -116,7 +116,7 @@ arirang_is_root_dir_with_mode() {
 arirang_has_file_context() {
     local path="$1" expected_type="$2" context_line
     case "$expected_type" in
-        arirang_hook_file | arirang_data_file) ;;
+        arirang_hook_file | arirang_data_file | arirang_sys_hook_file | arirang_sys_data_file) ;;
         *) return 1 ;;
     esac
     context_line=$(ls -dZ "$path" 2>/dev/null) || return 1
@@ -132,6 +132,14 @@ arirang_has_hook_context() {
 
 arirang_has_data_context() {
     arirang_has_file_context "$1" arirang_data_file
+}
+
+arirang_has_sys_hook_context() {
+    arirang_has_file_context "$1" arirang_sys_hook_file
+}
+
+arirang_has_sys_data_context() {
+    arirang_has_file_context "$1" arirang_sys_data_file
 }
 
 arirang_resolve_trusted_vendor_file() {

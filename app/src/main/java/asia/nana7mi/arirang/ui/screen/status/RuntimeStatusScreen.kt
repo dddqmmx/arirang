@@ -42,10 +42,8 @@ import androidx.compose.ui.unit.dp
 import asia.nana7mi.arirang.R
 import asia.nana7mi.arirang.data.config.ConfigIds
 import asia.nana7mi.arirang.data.diagnostics.*
+import asia.nana7mi.arirang.data.status.StatusLayer
 import asia.nana7mi.arirang.data.status.StatusState
-import asia.nana7mi.arirang.ui.theme.StatusDegraded
-import asia.nana7mi.arirang.ui.theme.StatusFailed
-import asia.nana7mi.arirang.ui.theme.StatusOk
 import java.text.DateFormat
 import java.util.Date
 
@@ -62,14 +60,12 @@ fun RuntimeStatusScreen(
     var filter by rememberSaveable { mutableStateOf(StatusFilter.ALL) }
     val expandedIds = remember { mutableStateMapOf<String, Boolean>() }
 
-    val issueCount = remember(state.features) { state.features.count(::hasFeatureIssue) }
-    val enabledCount = remember(state.features) { state.features.count { it.enabled } }
-    val healthyCount = state.features.size - issueCount
+    val overview = remember(state.features) { FeatureDiagnosticsPolicy.overview(state.features) }
 
     val visibleFeatures = remember(state.features, filter) {
         when (filter) {
             StatusFilter.ALL -> state.features
-            StatusFilter.ISSUES -> state.features.filter(::hasFeatureIssue)
+            StatusFilter.ISSUES -> state.features.filter(FeatureDiagnosticsPolicy::hasIssue)
             StatusFilter.ENABLED -> state.features.filter { it.enabled }
         }
     }
@@ -102,9 +98,7 @@ fun RuntimeStatusScreen(
             item(key = "overview") {
                 OverviewCard(
                     state = state,
-                    healthyCount = healthyCount,
-                    issueCount = issueCount,
-                    enabledCount = enabledCount,
+                    overview = overview,
                     onSelfCheck = onSelfCheck
                 )
             }
@@ -136,12 +130,12 @@ fun RuntimeStatusScreen(
                         FilterChip(
                             selected = filter == StatusFilter.ISSUES,
                             onClick = { filter = StatusFilter.ISSUES },
-                            label = { Text(stringResource(R.string.diagnostics_filter_issues, issueCount)) }
+                            label = { Text(stringResource(R.string.diagnostics_filter_issues, overview.issues)) }
                         )
                         FilterChip(
                             selected = filter == StatusFilter.ENABLED,
                             onClick = { filter = StatusFilter.ENABLED },
-                            label = { Text(stringResource(R.string.diagnostics_filter_enabled, enabledCount)) }
+                            label = { Text(stringResource(R.string.diagnostics_filter_enabled, overview.enabled)) }
                         )
                     }
                     if (visibleFeatures.isNotEmpty()) {
@@ -197,9 +191,7 @@ fun RuntimeStatusScreen(
 @Composable
 private fun OverviewCard(
     state: RuntimeStatusUiState,
-    healthyCount: Int,
-    issueCount: Int,
-    enabledCount: Int,
+    overview: DiagnosticsOverview,
     onSelfCheck: () -> Unit
 ) {
     Card(
@@ -219,20 +211,39 @@ private fun OverviewCard(
             ) {
                 SummaryMetric(
                     label = stringResource(R.string.diagnostics_summary_ok),
-                    value = healthyCount.toString(),
-                    accent = StatusOk,
+                    value = overview.verified.toString(),
+                    valueColor = if (overview.verified > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 SummaryMetric(
                     label = stringResource(R.string.diagnostics_summary_issues),
-                    value = issueCount.toString(),
-                    accent = if (issueCount > 0) StatusFailed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    value = overview.issues.toString(),
+                    valueColor = if (overview.issues > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SummaryMetric(
+                    label = stringResource(R.string.diagnostics_summary_pending),
+                    value = overview.pendingVerification.toString(),
+                    valueColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 SummaryMetric(
                     label = stringResource(R.string.diagnostics_summary_enabled),
-                    value = "$enabledCount/${state.features.size}",
-                    accent = MaterialTheme.colorScheme.primary,
+                    value = "${overview.enabled}/${overview.total}",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -292,7 +303,7 @@ private fun OverviewCard(
 private fun SummaryMetric(
     label: String,
     value: String,
-    accent: Color,
+    valueColor: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -308,7 +319,7 @@ private fun SummaryMetric(
                 text = value,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = accent
+                color = valueColor
             )
             Text(
                 text = label,
@@ -327,16 +338,16 @@ private fun FeatureStatusRowCard(
     onToggle: () -> Unit
 ) {
     val hookState = HookEvidencePolicy.summary(item.hooks)
-    val hasIssue = hasFeatureIssue(item)
+    val hasIssue = FeatureDiagnosticsPolicy.hasIssue(item)
     val isCritical = hookState == StatusState.FAILED || item.comparison.state == Verification.MISMATCH
-    val accent = when {
-        isCritical -> StatusFailed
-        hasIssue -> StatusDegraded
-        hookState == StatusState.OK || item.comparison.state == Verification.MATCH || item.comparison.state == Verification.PARTIAL -> StatusOk
+    val iconTint = when {
+        isCritical -> MaterialTheme.colorScheme.error
+        hasIssue -> MaterialTheme.colorScheme.tertiary
+        item.enabled -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val border = if (hasIssue) {
-        BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    val border = if (isCritical) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
     } else null
 
     Card(
@@ -361,38 +372,29 @@ private fun FeatureStatusRowCard(
                     imageVector = featureIcon(item.feature.id),
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
-                    tint = accent
+                    tint = iconTint
                 )
                 Text(
                     text = stringResource(item.feature.title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
+                Text(
+                    text = stringResource(
+                        if (item.enabled) R.string.diagnostics_feature_enabled
+                        else R.string.diagnostics_feature_disabled
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
                     color = if (item.enabled) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     }
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (item.enabled) R.string.diagnostics_feature_enabled
-                            else R.string.diagnostics_feature_disabled
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (item.enabled) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+                )
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = stringResource(
@@ -409,11 +411,13 @@ private fun FeatureStatusRowCard(
             ) {
                 StatusPill(
                     text = stringResource(R.string.diagnostics_badge_hook, stringResource(hookLabel(hookState))),
-                    dotColor = hookStateColor(hookState)
+                    dotColor = hookStateColor(hookState),
+                    textColor = hookPillTextColor(hookState)
                 )
                 StatusPill(
                     text = verificationBadgeText(item.comparison),
-                    dotColor = verificationStateColor(item.comparison.state)
+                    dotColor = verificationStateColor(item.comparison.state),
+                    textColor = verificationPillTextColor(item.comparison.state)
                 )
             }
 
@@ -480,7 +484,7 @@ private fun FeatureStatusRowCard(
                                     Text(
                                         text = stringResource(R.string.diagnostics_matched_count, matched),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = StatusOk
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -493,7 +497,7 @@ private fun FeatureStatusRowCard(
 }
 
 @Composable
-private fun StatusPill(text: String, dotColor: Color) {
+private fun StatusPill(text: String, dotColor: Color, textColor: Color) {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -505,14 +509,14 @@ private fun StatusPill(text: String, dotColor: Color) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                color = textColor
             )
         }
     }
@@ -533,7 +537,7 @@ private fun HookEvidenceLine(evidence: HookEvidence) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(hookStateColor(evidence.state))
             )
@@ -541,6 +545,7 @@ private fun HookEvidenceLine(evidence: HookEvidence) {
                 text = "${evidence.layer.wireName} · ${evidence.producer} · ${evidence.component}",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -548,7 +553,10 @@ private fun HookEvidenceLine(evidence: HookEvidence) {
             Text(
                 text = stringResource(hookLabel(evidence.state)),
                 style = MaterialTheme.typography.labelSmall,
-                color = hookStateColor(evidence.state)
+                color = when (evidence.state) {
+                    StatusState.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> hookStateColor(evidence.state)
+                }
             )
         }
         if (evidence.problem != EvidenceProblem.NONE) {
@@ -556,6 +564,20 @@ private fun HookEvidenceLine(evidence: HookEvidence) {
                 text = stringResource(problemLabel(evidence.problem)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 15.dp)
+            )
+        }
+        if (evidence.generatedAt > 0L) {
+            val formattedTime = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(evidence.generatedAt))
+            val snapshotLabel = when {
+                evidence.layer == StatusLayer.SHELL -> stringResource(R.string.diagnostics_shell_snapshot_time, formattedTime)
+                evidence.pid > 0 -> stringResource(R.string.diagnostics_snapshot_pid_time, evidence.pid, formattedTime)
+                else -> stringResource(R.string.diagnostics_snapshot_time, formattedTime)
+            }
+            Text(
+                text = snapshotLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 15.dp)
             )
         }
@@ -668,17 +690,6 @@ private fun inlineIssueSummary(item: FeatureDiagnostics): String? {
     return null
 }
 
-private fun hasFeatureIssue(item: FeatureDiagnostics): Boolean {
-    val hookState = HookEvidencePolicy.summary(item.hooks)
-    if (hookState == StatusState.FAILED || hookState == StatusState.DEGRADED || hookState == StatusState.UNKNOWN) {
-        return true
-    }
-    if (item.hooks.any { it.problem != EvidenceProblem.NONE }) return true
-    return item.comparison.state == Verification.MISMATCH ||
-        item.comparison.state == Verification.STALE ||
-        item.comparison.state == Verification.UNKNOWN
-}
-
 private fun featureIcon(featureId: String): ImageVector = when (featureId) {
     ConfigIds.CLIPBOARD -> Icons.Default.ContentPaste
     ConfigIds.PACKAGE_LIST -> Icons.Default.Apps
@@ -696,22 +707,34 @@ private fun featureIcon(featureId: String): ImageVector = when (featureId) {
 
 @Composable
 private fun hookStateColor(state: StatusState): Color = when (state) {
-    StatusState.OK -> StatusOk
-    StatusState.FAILED -> StatusFailed
-    StatusState.DEGRADED -> StatusDegraded
-    StatusState.UNKNOWN -> StatusDegraded
+    StatusState.OK -> MaterialTheme.colorScheme.primary
+    StatusState.FAILED -> MaterialTheme.colorScheme.error
+    StatusState.DEGRADED, StatusState.UNKNOWN -> MaterialTheme.colorScheme.tertiary
+    StatusState.SKIPPED -> MaterialTheme.colorScheme.outline
+}
+
+@Composable
+private fun hookPillTextColor(state: StatusState): Color = when (state) {
+    StatusState.FAILED -> MaterialTheme.colorScheme.error
     StatusState.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
+    else -> MaterialTheme.colorScheme.onSurface
 }
 
 @Composable
 private fun verificationStateColor(state: Verification): Color = when (state) {
-    Verification.MATCH -> StatusOk
-    Verification.PARTIAL -> StatusOk
-    Verification.MISMATCH -> StatusFailed
-    Verification.STALE -> StatusDegraded
-    Verification.UNKNOWN -> StatusDegraded
+    Verification.MATCH, Verification.PARTIAL -> MaterialTheme.colorScheme.primary
+    Verification.MISMATCH -> MaterialTheme.colorScheme.error
+    Verification.STALE, Verification.UNKNOWN -> MaterialTheme.colorScheme.tertiary
+    Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
+        MaterialTheme.colorScheme.outline
+}
+
+@Composable
+private fun verificationPillTextColor(state: Verification): Color = when (state) {
+    Verification.MISMATCH -> MaterialTheme.colorScheme.error
     Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
         MaterialTheme.colorScheme.onSurfaceVariant
+    else -> MaterialTheme.colorScheme.onSurface
 }
 
 private fun hookLabel(state: StatusState) = when (state) {
@@ -749,7 +772,9 @@ private fun problemLabel(problem: EvidenceProblem) = when (problem) {
     EvidenceProblem.UNREADABLE -> R.string.diagnostics_unreadable
     EvidenceProblem.OLD_BOOT -> R.string.diagnostics_old_boot
     EvidenceProblem.BOOT_UNVERIFIABLE -> R.string.diagnostics_boot_unknown
+    EvidenceProblem.STALE_PROCESS -> R.string.diagnostics_stale_process
     EvidenceProblem.OLD_CONFIG -> R.string.diagnostics_old_config
     EvidenceProblem.CONFIG_ERROR -> R.string.diagnostics_config_error
+    EvidenceProblem.CONFIG_UNKNOWN -> R.string.diagnostics_config_unknown
     EvidenceProblem.NONE -> R.string.diagnostics_hook_unknown
 }

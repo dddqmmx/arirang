@@ -19,7 +19,7 @@
     <string name="status_activated">模块已激活</string>
     <string name="status_deactivated">模块未激活</string>
     <string name="status_submodule_missing">Submodule 未安装</string>
-    <string name="status_normal">模块运行正常</string>
+    <string name="status_normal">框架已连接 · 已检测到子模块</string>
     <string name="status_submodule_version">Submodule 版本: %1$s</string>
 
     <string name="category_permission">权限</string>
@@ -306,6 +306,7 @@
     <string name="system_setting_section_enable">系统值</string>
     <string name="system_setting_enable">启用设置伪装</string>
     <string name="system_setting_enable_summary">向应用上报不同的时区或语言</string>
+    <string name="system_setting_enable_language_only_summary">向应用上报不同的语言</string>
     <string name="system_setting_section_default">默认值</string>
     <string name="system_setting_section_default_summary">应用于所有没有单独设定的应用。</string>
     <string name="system_setting_time_zone">时区</string>
@@ -454,6 +455,10 @@
     <string name="import_failed_message">导入失败：%1$s</string>
     <string name="import_success_restart">导入成功。应用新配置需要重启才能生效。</string>
     <string name="restrict_hot_switching_title">限制实时配置文件</string>
+    <string name="per_app_time_zone_title">应用独立时区</string>
+    <string name="per_app_time_zone_summary">显示应用独立时区相关界面并启用 Zygisk 属性重映射（默认关闭，切换后需重启生效）</string>
+    <string name="per_app_time_zone_limitations">功能限制说明：\n• Android 读取时区（persist.sys.timezone）直接走共享内存而非系统服务 IPC，无法仅在系统侧按应用分流。\n• 开启并重启后会激活 Zygisk 时区子模块，在非排除列表的应用启动时进入进程，将时区属性映射替换为私有匿名页（CoW，r--s → r--p）后再卸载自身；关闭并重启后，Arirang 不会向任何应用进程加载 Zygisk .so。\n• /proc/self/maps 中属性页变为匿名映射，可能被底层环境检测识别；绕过 libc 直接通过 open/mmap 读取属性文件的检测仍会看到真实时区。\n• 不覆盖独立沙箱进程（如 WebView 渲染进程，uid ≥ 90000）。</string>
+    <string name="per_app_time_zone_saved_reboot">已保存，重启设备后生效（激活或彻底移除 Zygisk 时区模块；若因模块启动顺序未在首次重启生效，再重启一次即可）。</string>
 
     <string name="about_source_code_title">源代码</string>
     <string name="about_source_code_content">GitHub 仓库</string>
@@ -530,7 +535,8 @@
     <string name="diagnostics_collapse">收起详情</string>
     <string name="diagnostics_expand_all">展开全部</string>
     <string name="diagnostics_collapse_all">收起全部</string>
-    <string name="diagnostics_summary_ok">正常</string>
+    <string name="diagnostics_summary_ok">验证一致</string>
+    <string name="diagnostics_summary_pending">待验证</string>
     <string name="diagnostics_summary_issues">异常</string>
     <string name="diagnostics_summary_enabled">已启用</string>
     <string name="diagnostics_filter_all">全部 (%1$d)</string>
@@ -548,6 +554,11 @@
     <string name="diagnostics_boot_unknown">无法确认上报的启动标识。</string>
     <string name="diagnostics_old_config">上报进程加载的配置已过期。</string>
     <string name="diagnostics_config_error">上报进程未能正常加载配置。</string>
+    <string name="diagnostics_config_unknown">无法确认上报进程已加载的配置版本。</string>
+    <string name="diagnostics_stale_process">快照来自之前的进程实例，当前进程尚未重新上报。</string>
+    <string name="diagnostics_snapshot_time">安装快照 · %1$s</string>
+    <string name="diagnostics_snapshot_pid_time">安装快照 · PID %1$d · %2$s</string>
+    <string name="diagnostics_shell_snapshot_time">启动阶段快照 · %1$s</string>
     <string name="diagnostics_selfcheck_missing">未安装 selfcheck，请安装配套的 selfcheck APK。</string>
     <string name="diagnostics_launch_failed">Android 拒绝启动 selfcheck。</string>
     <string name="diagnostics_cancelled">观测已取消。</string>

@@ -10,6 +10,7 @@ std::string serialize_timezone_view(const Config &config) {
     try {
         nlohmann::json out;
         out["enabled"] = config.enabled;
+        out["perAppTimeZoneEnabled"] = config.per_app_time_zone_enabled;
         out["systemSettingEnabled"] = config.system_setting_enabled;
         out["timeZoneGlobal"] = config.time_zone_global;
         out["systemSettingConfigVersion"] = config.system_setting_config_version;

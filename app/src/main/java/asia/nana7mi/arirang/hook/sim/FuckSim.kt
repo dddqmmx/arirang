@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.Process
 import asia.nana7mi.arirang.hook.gms.UniqueIdentifierConfig
 import asia.nana7mi.arirang.hook.ipc.ArirangClient
+import asia.nana7mi.arirang.hook.nativebridge.NativeSystemBridge
 import asia.nana7mi.arirang.hook.caller.Callers
 import asia.nana7mi.arirang.hook.api.BaseHookModule
 import asia.nana7mi.arirang.hook.xposed.HookBridge
@@ -86,7 +87,7 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
     private val phoneConfigBindHookInstalled = AtomicBoolean(false)
     private val phoneAppReadyDelivered = AtomicBoolean(false)
 
-    @Volatile
+    private val telephonyPropertySyncLock = Any()
     private var lastSyncedPropertyState: Triple<Boolean, Boolean, String>? = null
 
     private val serviceConnectionListener = ArirangClient.ConnectionListener {
@@ -96,14 +97,12 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
         UniqueIdentifierConfig.current(force = true)
         val config = SimConfig.current(force = true)
         if (Process.myUid() == Process.PHONE_UID) {
-            lastSyncedPropertyState = null
-            syncTelephonyPropertiesIfChanged(config)
+            syncTelephonyPropertiesIfChanged(config, force = true)
             Looper.getMainLooper()?.let { main ->
                 Handler(main).postDelayed({
                     UniqueIdentifierConfig.current(force = true)
                     val refreshed = SimConfig.current(force = true)
-                    lastSyncedPropertyState = null
-                    syncTelephonyPropertiesIfChanged(refreshed)
+                    syncTelephonyPropertiesIfChanged(refreshed, force = true)
                 }, CONFIG_REFRESH_DELAY_MS)
             }
         }
@@ -224,23 +223,35 @@ class FuckSim : BaseHookModule(targetPackages = setOf("com.android.phone", "andr
             "phone process spoofing activated enabled=${config.enabled}"
         )
         runCatching {
-            lastSyncedPropertyState = null
-            syncTelephonyPropertiesIfChanged(config)
+            syncTelephonyPropertiesIfChanged(config, force = true)
         }.onFailure {
             HookLog.w(HookLog.Module.SIM, "proof telephony properties failed: ${it.message}")
         }
     }
 
-    private fun syncTelephonyPropertiesIfChanged(config: SimHookConfig) {
-        if (!spoofingActive.get() || Process.myUid() != Process.PHONE_UID) return
+    private fun syncTelephonyPropertiesIfChanged(config: SimHookConfig, force: Boolean = false) {
+        val uid = Process.myUid()
+        if (uid != Process.PHONE_UID && uid != Process.SYSTEM_UID) return
+        if (uid == Process.PHONE_UID && !spoofingActive.get()) return
         val signature = Triple(
             config.enabled,
             config.hideSim,
             "${config.countryIsoPropertyValue}|${config.operatorNumericPropertyValue}|${config.alphaPropertyValue}"
         )
-        if (lastSyncedPropertyState == signature) return
-        lastSyncedPropertyState = signature
-        propertyHooks.writeProofTelephonyProperties()
+        synchronized(telephonyPropertySyncLock) {
+            if (!force && lastSyncedPropertyState == signature) return
+            val activeNative = config.enabled && !config.hideSim
+            if (uid == Process.PHONE_UID) {
+                propertyHooks.writeProofTelephonyProperties(config.takeIf { it.enabled })
+            }
+            NativeSystemBridge.updateTelephonyProperties(
+                enabled = activeNative,
+                countryIso = if (activeNative) config.countryIsoPropertyValue else "",
+                operatorNumeric = if (activeNative) config.operatorNumericPropertyValue else "",
+                alpha = if (activeNative) config.alphaPropertyValue else ""
+            )
+            lastSyncedPropertyState = signature
+        }
     }
 
     private fun hookServiceStateSurfaces(classLoader: ClassLoader, isPhoneProcess: Boolean) {

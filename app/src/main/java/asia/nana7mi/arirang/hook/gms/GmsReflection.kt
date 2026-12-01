@@ -47,18 +47,21 @@ internal fun Class<*>.successStatus(): Any {
         field.get(null)?.let { return it }
     }
     // Modern obfuscated GMS renames Status.RESULT_SUCCESS (e.g. Status.a / Status.b).
-    declaredFields
+    val staticCandidates = declaredFields
         .filter { Modifier.isStatic(it.modifiers) && it.type == this }
-        .forEach { field ->
+        .mapNotNull { field ->
             runCatching {
                 field.isAccessible = true
-                val candidate = field.get(null) ?: return@runCatching
-                val text = candidate.toString()
-                if (text.contains("SUCCESS") && !text.contains("CANCELED")) {
-                    return candidate
-                }
-            }
+                field.get(null)?.let { field.name to it }
+            }.getOrNull()
         }
+    staticCandidates.firstOrNull { (name, _) -> name == "RESULT_SUCCESS" }?.second?.let { return it }
+    // Prefer an exact statusCode == 0 match so RESULT_SUCCESS_CACHE (-1) is never chosen as RESULT_SUCCESS (0).
+    staticCandidates.firstOrNull { (_, candidate) -> candidate.readStatusCode() == 0 }?.second?.let { return it }
+    staticCandidates.firstOrNull { (_, candidate) ->
+        val text = candidate.toString()
+        text.contains("SUCCESS") && !text.contains("CACHE") && !text.contains("CANCELED")
+    }?.second?.let { return it }
     declaredConstructors
         .sortedBy { it.parameterTypes.size }
         .firstOrNull { constructor ->
@@ -74,6 +77,34 @@ internal fun Class<*>.successStatus(): Any {
             return constructor.newInstance(*args)
         }
     error("Status.RESULT_SUCCESS or Status(int, ...) not found on $name")
+}
+
+private fun Any.readStatusCode(): Int? {
+    runCatching {
+        val method = javaClass.methods.firstOrNull {
+            it.name == "getStatusCode" &&
+                it.parameterTypes.isEmpty() &&
+                it.returnType == Int::class.javaPrimitiveType
+        }
+        if (method != null) {
+            return method.invoke(this) as? Int
+        }
+    }
+    var current: Class<*>? = javaClass
+    while (current != null && current != Any::class.java) {
+        val field = current.declaredFields.firstOrNull {
+            (it.name == "statusCode" || it.name == "mStatusCode") &&
+                it.type == Int::class.javaPrimitiveType
+        }
+        if (field != null) {
+            return runCatching {
+                field.isAccessible = true
+                field.getInt(this)
+            }.getOrNull()
+        }
+        current = current.superclass
+    }
+    return null
 }
 
 internal fun logClassHierarchyMethods(label: String, ownerClass: Class<*>) {

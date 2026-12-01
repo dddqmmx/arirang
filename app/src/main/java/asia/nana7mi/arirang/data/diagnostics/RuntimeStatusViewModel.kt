@@ -100,12 +100,16 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
 
     private suspend fun update() {
         val snapshot = withContext(Dispatchers.IO) {
-            val configs = DiagnosticFeatures.all.associate { feature ->
-                feature.id to runCatching { JSONObject(ConfigRegistry.require(feature.id).snapshot(context)) }.getOrNull()
-            }
+            val configs = (DiagnosticFeatures.all.map { it.id } + asia.nana7mi.arirang.data.config.ConfigIds.GLOBAL)
+                .associateWith { id ->
+                    runCatching { JSONObject(ConfigRegistry.require(id).snapshot(context)) }.getOrNull()
+                }
             val runtime = repository.read(configs)
             runtime to configs
         }
+        val perAppTimeZoneEnabled =
+            snapshot.second[asia.nana7mi.arirang.data.config.ConfigIds.GLOBAL]
+                ?.optBoolean("perAppTimeZoneEnabled") == true
         val features = DiagnosticFeatures.all.map { feature ->
             val config = snapshot.second[feature.id]
             val enabled = config?.optBoolean("enabled") == true
@@ -113,7 +117,11 @@ class RuntimeStatusViewModel(context: Context) : ViewModel() {
                 config == null -> FeatureComparison(Verification.UNKNOWN)
                 report != null && reportVersions[feature.id] != config.optLong("lastModified") ->
                     if (!enabled) FeatureComparison(Verification.DISABLED) else FeatureComparison(Verification.STALE)
-                else -> ObservationComparison.feature(config, DiagnosticExpectations.build(feature.id, config), report)
+                else -> ObservationComparison.feature(
+                    config,
+                    DiagnosticExpectations.build(feature.id, config, perAppTimeZoneEnabled),
+                    report
+                )
             }
             FeatureDiagnostics(feature, enabled, snapshot.first.features[feature.id].orEmpty(), comparison)
         }

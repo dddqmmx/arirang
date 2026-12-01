@@ -145,6 +145,7 @@ private enum class PickerTarget { TIME_ZONE, LANGUAGE }
 internal fun AppOverrideDialog(
     app: AppEntry,
     override: SystemSettingPrefs.Override?,
+    showTimeZone: Boolean,
     timeZoneItems: List<PickerItem>,
     languageItems: List<PickerItem>,
     onSave: (SystemSettingPrefs.Override) -> Unit,
@@ -198,11 +199,13 @@ internal fun AppOverrideDialog(
                     Switch(checked = enabled, onCheckedChange = null)
                 }
 
-                ValueRow(
-                    label = stringResource(R.string.system_setting_time_zone),
-                    value = timeZoneId.ifEmpty { followDefault },
-                    onClick = { picker = PickerTarget.TIME_ZONE }
-                )
+                if (showTimeZone) {
+                    ValueRow(
+                        label = stringResource(R.string.system_setting_time_zone),
+                        value = timeZoneId.ifEmpty { followDefault },
+                        onClick = { picker = PickerTarget.TIME_ZONE }
+                    )
+                }
                 ValueRow(
                     label = stringResource(R.string.system_setting_language),
                     value = languageTag.ifEmpty { followDefault },
@@ -216,7 +219,7 @@ internal fun AppOverrideDialog(
                     onSave(
                         SystemSettingPrefs.Override(
                             enabled = enabled,
-                            timeZoneId = timeZoneId,
+                            timeZoneId = if (showTimeZone) timeZoneId else override?.timeZoneId.orEmpty(),
                             languageTag = languageTag
                         )
                     )
@@ -240,17 +243,21 @@ internal fun AppOverrideDialog(
     )
 
     when (picker) {
-        PickerTarget.TIME_ZONE -> SearchablePickerDialog(
-            title = stringResource(R.string.system_setting_time_zone),
-            items = timeZoneItems,
-            selectedId = timeZoneId,
-            searchPlaceholder = stringResource(R.string.system_setting_search_time_zone),
-            onDismiss = { picker = null },
-            onSelect = {
-                timeZoneId = it
-                picker = null
-            }
-        )
+        PickerTarget.TIME_ZONE -> if (showTimeZone) {
+            SearchablePickerDialog(
+                title = stringResource(R.string.system_setting_time_zone),
+                items = timeZoneItems,
+                selectedId = timeZoneId,
+                searchPlaceholder = stringResource(R.string.system_setting_search_time_zone),
+                onDismiss = { picker = null },
+                onSelect = {
+                    timeZoneId = it
+                    picker = null
+                }
+            )
+        } else {
+            picker = null
+        }
 
         PickerTarget.LANGUAGE -> SearchablePickerDialog(
             title = stringResource(R.string.system_setting_language),

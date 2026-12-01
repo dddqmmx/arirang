@@ -271,12 +271,14 @@ class ConfigSchemaTest {
     fun globalConfigSchema_roundTrip_preservesAllData() {
         val original = GlobalConfigSchema(
             restrictHotSwitching = true,
+            perAppTimeZoneEnabled = true,
             lastModified = 1700000000000L
         )
         val json = original.toJson()
         val restored = GlobalConfigSchema.fromJson(json)
 
         assertEquals(true, restored.restrictHotSwitching)
+        assertEquals(true, restored.perAppTimeZoneEnabled)
         assertEquals(1700000000000L, restored.lastModified)
         assertEquals(GlobalConfigSchema.SCHEMA_VERSION, restored.schemaVersion)
     }
@@ -287,15 +289,18 @@ class ConfigSchemaTest {
         val json = original.toJson()
         val restored = GlobalConfigSchema.fromJson(json)
         assertEquals(false, restored.restrictHotSwitching)
+        assertEquals(false, restored.perAppTimeZoneEnabled)
     }
 
     @Test
     fun globalConfigSchema_ignoresAFieldThisBuildNoLongerHas() {
         // A backup taken by a build that still wrote "runtimeVerification" must
-        // import, with the unknown key dropped rather than rejecting the file.
+        // import, with the unknown key dropped rather than rejecting the file,
+        // and absent perAppTimeZoneEnabled defaulting to false.
         val legacy = """{"schemaVersion":1,"lastModified":1,"restrictHotSwitching":true,"runtimeVerification":true}"""
         val restored = GlobalConfigSchema.fromJson(legacy)
         assertEquals(true, restored.restrictHotSwitching)
+        assertEquals(false, restored.perAppTimeZoneEnabled)
         assertEquals(1, restored.schemaVersion)
     }
 

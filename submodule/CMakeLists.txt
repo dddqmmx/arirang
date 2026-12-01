@@ -110,21 +110,19 @@ function(arirang_harden_target target)
     )
 endfunction()
 
-add_library(arirang_zygisk SHARED
-    src/main/cpp/core/arirang_zygisk.cpp
+# Standalone native hook library loaded exclusively into system_server (UID 1000)
+# and com.android.phone (UID 1001) by Arirang's LSPosed bridge. Intentionally has
+# ZERO Zygisk dependency so system-provider spoofing never touches ordinary apps.
+add_library(arirang_system_hook SHARED
+    src/main/cpp/core/arirang_system_hook.cpp
     src/main/cpp/core/runtime_config.cpp
-    src/main/cpp/core/process_role.cpp
     src/main/cpp/core/status_reporter.cpp
     src/main/cpp/status/install_status.cpp
     src/main/cpp/status/status_document.cpp
     src/main/cpp/status/status_policy.cpp
     src/main/cpp/status/status_writer.cpp
-    src/main/cpp/config/companion_response.cpp
-    src/main/cpp/config/companion_protocol.cpp
-    src/main/cpp/config/companion_service.cpp
     src/main/cpp/config/config_parser.cpp
     src/main/cpp/config/config_source.cpp
-    src/main/cpp/config/timezone_view.cpp
     src/main/cpp/utils/io_utils.cpp
     src/main/cpp/utils/jni_utils.cpp
     src/main/cpp/utils/logging.cpp
@@ -140,14 +138,51 @@ add_library(arirang_zygisk SHARED
     src/main/cpp/spoofer/sensor_rules.cpp
     src/main/cpp/spoofer/sensor_vtable_patch.cpp
     src/main/cpp/spoofer/sensor_precision.cpp
-    src/main/cpp/spoofer/timezone_policy.cpp
-    src/main/cpp/spoofer/timezone_prop_cow.cpp
     src/main/cpp/spoofer/sensor_aosp_types.hpp
     src/main/cpp/spoofer/sensor_shared_state.hpp
     src/main/cpp/hook/aarch64.cpp
     src/main/cpp/hook/inline_hook.cpp
     src/main/cpp/hook/vtable_hook.cpp
     src/main/cpp/hook/symbol_resolver.cpp
+)
+
+target_compile_features(arirang_system_hook PRIVATE cxx_std_17)
+arirang_harden_target(arirang_system_hook)
+target_include_directories(arirang_system_hook PRIVATE
+    src/main/cpp
+    src/main/cpp/core
+    src/main/cpp/config
+    src/main/cpp/status
+    src/main/cpp/utils
+    src/main/cpp/spoofer
+    src/main/cpp/hook
+    src/main/cpp/api
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
+)
+target_link_libraries(arirang_system_hook log dl)
+
+# Optional opt-in Zygisk module dedicated solely to per-app time zone CoW.
+# Packaged under lib/libarirang_zygisk_tz.so (NOT zygisk/) and only staged into
+# $MODDIR/zygisk/arm64-v8a.so by post-fs-data.sh when perAppTimeZoneEnabled=true.
+add_library(arirang_zygisk SHARED
+    src/main/cpp/core/arirang_zygisk.cpp
+    src/main/cpp/core/process_role.cpp
+    src/main/cpp/core/status_reporter.cpp
+    src/main/cpp/status/status_document.cpp
+    src/main/cpp/status/status_policy.cpp
+    src/main/cpp/status/status_writer.cpp
+    src/main/cpp/config/companion_client.cpp
+    src/main/cpp/config/companion_response.cpp
+    src/main/cpp/config/companion_protocol.cpp
+    src/main/cpp/config/companion_service.cpp
+    src/main/cpp/config/config_parser.cpp
+    src/main/cpp/config/config_source.cpp
+    src/main/cpp/config/timezone_view.cpp
+    src/main/cpp/utils/io_utils.cpp
+    src/main/cpp/utils/jni_utils.cpp
+    src/main/cpp/utils/logging.cpp
+    src/main/cpp/spoofer/timezone_policy.cpp
+    src/main/cpp/spoofer/timezone_prop_cow.cpp
 )
 
 target_compile_features(arirang_zygisk PRIVATE cxx_std_17)
@@ -159,7 +194,6 @@ target_include_directories(arirang_zygisk PRIVATE
     src/main/cpp/status
     src/main/cpp/utils
     src/main/cpp/spoofer
-    src/main/cpp/hook
     src/main/cpp/api
     ${CMAKE_CURRENT_BINARY_DIR}/generated
 )

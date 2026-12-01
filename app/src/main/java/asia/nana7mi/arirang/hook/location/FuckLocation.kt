@@ -111,6 +111,7 @@ class FuckLocation : BaseHookModule(
         runCatching {
             when (param.packageName) {
                 "android" -> {
+                    LocationConfig.store
                     hookLocationManagerService(param.classLoader)
                     hookProviderManager(param.classLoader)
                     hookAndroidFusedProvider(param.classLoader, optional = true)
@@ -122,6 +123,7 @@ class FuckLocation : BaseHookModule(
                     // and LocationProviderManager$*Registration.acceptLocationChange().
                 }
                 "com.android.location.fused" -> {
+                    LocationConfig.store
                     val inSystemServer = isSystemServerProcess(param.processName)
                     if (!inSystemServer) {
                         hookApplicationContext()
@@ -143,6 +145,7 @@ class FuckLocation : BaseHookModule(
                     if (isSystemServerProcess(param.processName)) {
                         return
                     }
+                    LocationConfig.store
                     hookApplicationContext()
                     hookGmsReceiverBinding(param.classLoader)
                     hookLocationAccessors()

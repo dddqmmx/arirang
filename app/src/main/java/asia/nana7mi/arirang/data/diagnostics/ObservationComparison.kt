@@ -75,7 +75,11 @@ object ObservationComparison {
 
 /** Builds expectations from the config snapshot captured when the user requested a run. */
 object DiagnosticExpectations {
-    fun build(feature: String, config: JSONObject): List<Expectation> = buildList {
+    fun build(
+        feature: String,
+        config: JSONObject,
+        perAppTimeZoneEnabled: Boolean = false
+    ): List<Expectation> = buildList {
         fun scalar(field: String, key: String = "$feature/$field", source: JSONObject = config,
                    kind: ComparisonKind = ComparisonKind.EXACT, allowEmpty: Boolean = false) {
             val value = source.optString(field)
@@ -124,6 +128,7 @@ object DiagnosticExpectations {
                 scalar("deviceName")
                 if (!config.optBoolean("unchangedConnectedDevices")) list("$feature/connectedDevices",
                     if (config.optBoolean("hideConnectedDevices")) emptyList() else tuples(config.optJSONArray("connectedDevices"), "name", "address"))
+                if (!config.optBoolean("unchangedScanResults")) unsupported("$feature/scanResults")
             }
             ConfigIds.LOCATION -> {
                 val override = config.optJSONObject("perPackage")?.optJSONObject(SelfCheckContract.PACKAGE)
@@ -138,7 +143,8 @@ object DiagnosticExpectations {
             ConfigIds.SYSTEM_SETTING -> {
                 val override = config.optJSONObject("perPackage")?.optJSONObject(SelfCheckContract.PACKAGE)
                 if (override == null || override.optBoolean("enabled", true)) {
-                    listOf("timeZoneId", "languageTag").forEach { field ->
+                    val fields = if (perAppTimeZoneEnabled) listOf("timeZoneId", "languageTag") else listOf("languageTag")
+                    fields.forEach { field ->
                         val value = override?.optString(field).orEmpty().ifEmpty { config.optString(field) }
                         if (value.isNotEmpty()) {
                             val channels = if (field == "timeZoneId") listOf("java", "zoneId", "icu", "prop", "formatter")

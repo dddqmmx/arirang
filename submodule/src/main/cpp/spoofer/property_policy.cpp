@@ -157,11 +157,20 @@ const std::string *serial_value(const Config &config, const char *key) {
     return nullptr;
 }
 
+bool has_gsm_override(const Config &config) {
+    for (const auto &field : kGsmFields) {
+        if (!(config.*(field.member)).empty()) return true;
+    }
+    return false;
+}
+
 const std::string *gsm_value(const Config &config, const char *key) {
     for (const auto &field : kGsmFields) {
         if (std::strcmp(key, field.name) == 0) return &(config.*(field.member));
     }
-    if (std::strcmp(key, "gsm.sim.state") == 0) return &kSimLoaded;
+    if (std::strcmp(key, "gsm.sim.state") == 0 && has_gsm_override(config)) {
+        return &kSimLoaded;
+    }
     return nullptr;
 }
 
