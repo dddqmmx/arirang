@@ -5,15 +5,19 @@ import android.content.AttributionSource
 import android.os.Binder
 import android.os.Process
 import asia.nana7mi.arirang.hook.caller.Callers
+import asia.nana7mi.arirang.hook.status.HookStatusRecorder
 import asia.nana7mi.arirang.hook.util.macToBytes
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
+import asia.nana7mi.arirang.hook.xposed.afterHookedMethod
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
 
 internal class BluetoothAdapterHooks {
     private val hookedClasses =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>()))
+    private val binderAccess = BinderAccessTracker()
 
     /**
      * Primary Android 15-17 Binder boundary: `AdapterServiceBinder` only serves external IPC
@@ -43,46 +47,92 @@ internal class BluetoothAdapterHooks {
                 BluetoothDevice::class.java.isAssignableFrom(method.parameterTypes[0])
         }
 
+        val connectGateMethods = binderClass.declaredMethods.filter(::isConnectPermissionGateMethod)
+        var connectGateHooked = false
+        if (connectGateMethods.isNotEmpty()) {
+            // Track the binder's own permission/availability gate without inflating module hook
+            // counts or re-running AppOps data-delivery checks.
+            HookStatusRecorder.withoutRecording {
+                connectGateMethods.forEach { method ->
+                    runCatching {
+                        HookBridge.hookMethod(method, afterHookedMethod {
+                            binderAccess.record(granted = !hasThrowable() && result != null)
+                        })
+                        connectGateHooked = true
+                    }.onFailure {
+                        HookLog.w(
+                            HookLog.Module.BLUETOOTH,
+                            "Failed to hook AdapterServiceBinder.${method.name}(): ${it.message}"
+                        )
+                    }
+                }
+            }
+        }
+
         var bondedDevicesHooked = 0
         bondedDevicesMethods.forEach { method ->
             HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterServiceBinder.getBondedDevices()")
-            HookBridge.hookMethod(method, BluetoothConfig.connectedDevices.after(
-                where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
-            ) { config ->
-                if (result == null) return@after
-                val devices = if (config.hideConnectedDevices) {
-                    emptyList()
-                } else {
-                    createFakeBluetoothDevices(config.connectedDevices) ?: return@after
-                }
-                method.coerceBluetoothDevices(devices)?.let {
-                    result = it
-                    HookLog.d(
-                        HookLog.Module.BLUETOOTH,
-                        "spoof AdapterServiceBinder.getBondedDevices() -> ${devices.size} device(s)"
+            HookBridge.hookMethod(method, BluetoothConfig.connectedDevices.around(
+                where = { param, _ -> isSpoofableBluetoothCaller(param.args) },
+                before = {
+                    setObjectExtra(EXTRA_PREVIOUS_BINDER_ACCESS, binderAccess.enter())
+                },
+                after = after@{ config ->
+                    val accessState = binderAccess.exit(
+                        getObjectExtra(EXTRA_PREVIOUS_BINDER_ACCESS) as? BinderAccessState
                     )
+                    if (!shouldSpoofBinderBondedDevices(result, hasThrowable(), accessState)) {
+                        return@after
+                    }
+                    val devices = if (config.hideConnectedDevices) {
+                        emptyList()
+                    } else {
+                        createFakeBluetoothDevices(config.connectedDevices) ?: return@after
+                    }
+                    method.coerceBluetoothDevices(devices)?.let {
+                        result = it
+                        HookLog.d(
+                            HookLog.Module.BLUETOOTH,
+                            "spoof AdapterServiceBinder.getBondedDevices() -> ${devices.size} device(s)"
+                        )
+                    }
                 }
-            })
+            ))
+            if (connectGateHooked) {
+                runCatching { HookBridge.xposedInterface?.deoptimize(method) }
+            }
             bondedDevicesHooked++
         }
 
         remoteNameMethods.forEach { method ->
             HookLog.i(HookLog.Module.BLUETOOTH, "Hooking AdapterServiceBinder.${method.name}()")
-            HookBridge.hookMethod(method, BluetoothConfig.connectedDeviceNames.after(
-                where = { param, _ -> isSpoofableBluetoothCaller(param.args) }
-            ) { config ->
-                if (result == null) return@after
-                val device = args[0] as? BluetoothDevice ?: return@after
-                val address = runCatching { device.address }.getOrNull() ?: return@after
-                val spoofed = config.connectedDevices.firstOrNull {
-                    it.address.equals(address, ignoreCase = true)
-                } ?: return@after
-                result = spoofed.name
-                HookLog.d(
-                    HookLog.Module.BLUETOOTH,
-                    "spoof AdapterServiceBinder.${method.name}($address) -> ${spoofed.name}"
-                )
-            })
+            HookBridge.hookMethod(method, BluetoothConfig.connectedDeviceNames.around(
+                where = { param, _ -> isSpoofableBluetoothCaller(param.args) },
+                before = {
+                    setObjectExtra(EXTRA_PREVIOUS_BINDER_ACCESS, binderAccess.enter())
+                },
+                after = after@{ config ->
+                    val accessState = binderAccess.exit(
+                        getObjectExtra(EXTRA_PREVIOUS_BINDER_ACCESS) as? BinderAccessState
+                    )
+                    val device = args[0] as? BluetoothDevice ?: return@after
+                    val address = runCatching { device.address }.getOrNull()
+                    val spoofedName = resolveSpoofedRemoteDeviceName(
+                        address = address,
+                        profiles = config.connectedDevices,
+                        hasThrowable = hasThrowable(),
+                        accessState = accessState,
+                    ) ?: return@after
+                    result = spoofedName
+                    HookLog.d(
+                        HookLog.Module.BLUETOOTH,
+                        "spoof AdapterServiceBinder.${method.name}($address) -> $spoofedName"
+                    )
+                }
+            ))
+            if (connectGateHooked) {
+                runCatching { HookBridge.xposedInterface?.deoptimize(method) }
+            }
         }
 
         if (bondedDevicesHooked == 0) {
@@ -216,6 +266,79 @@ internal class BluetoothAdapterHooks {
         if (devices.any { it == null }) return null
         return devices.filterNotNull()
     }
+}
+
+private const val EXTRA_PREVIOUS_BINDER_ACCESS = "arirang.bluetooth.previous_binder_access"
+
+private val CONNECT_PERMISSION_GATE_METHODS = setOf(
+    "getServiceAndEnforceConnect",
+    "getServiceAndEnforceCallerUserAndConnect",
+    "getServiceAndEnforceCallerUserAndConnectAllowPcc",
+    "getServiceAndEnforceCallerUserAndConnectInternal",
+)
+
+internal enum class BinderAccessState {
+    UNOBSERVED,
+    GRANTED,
+    DENIED,
+}
+
+internal class BinderAccessTracker {
+    private val current = ThreadLocal<BinderAccessState?>()
+
+    fun enter(): BinderAccessState? {
+        val previous = current.get()
+        current.set(BinderAccessState.UNOBSERVED)
+        return previous
+    }
+
+    fun record(granted: Boolean) {
+        val state = current.get() ?: return
+        if (!granted) {
+            current.set(BinderAccessState.DENIED)
+        } else if (state == BinderAccessState.UNOBSERVED) {
+            current.set(BinderAccessState.GRANTED)
+        }
+    }
+
+    fun exit(previous: BinderAccessState?): BinderAccessState {
+        val state = current.get() ?: BinderAccessState.UNOBSERVED
+        if (previous == null) {
+            current.remove()
+        } else {
+            current.set(previous)
+        }
+        return state
+    }
+}
+
+internal fun isConnectPermissionGateMethod(method: Method): Boolean =
+    method.name in CONNECT_PERMISSION_GATE_METHODS &&
+        method.returnType != Void.TYPE &&
+        !method.returnType.isPrimitive
+
+internal fun shouldSpoofBinderBondedDevices(
+    originalResult: Any?,
+    hasThrowable: Boolean,
+    accessState: BinderAccessState,
+): Boolean = !hasThrowable && originalResult != null && accessState != BinderAccessState.DENIED
+
+/**
+ * Resolves the spoofed remote name for [address].
+ *
+ * Fake MAC addresses do not exist in `RemoteDevices`, so `getRemoteName`/`getRemoteAlias`
+ * legitimately return `null` even when `BLUETOOTH_CONNECT` is granted; only a thrown exception
+ * (hard denial) or an observed `null` from `AdapterServiceBinder`'s permission/availability gate
+ * (soft denial, wrong user, or stopped service) suppresses spoofing.
+ */
+internal fun resolveSpoofedRemoteDeviceName(
+    address: String?,
+    profiles: List<BluetoothDeviceProfile>,
+    hasThrowable: Boolean,
+    accessState: BinderAccessState,
+): String? {
+    if (hasThrowable || accessState == BinderAccessState.DENIED || address == null) return null
+    return profiles.firstOrNull { it.address.equals(address, ignoreCase = true) }?.name
 }
 
 private val EXEMPT_BLUETOOTH_CALLER_PACKAGES = setOf(

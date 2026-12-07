@@ -23,6 +23,7 @@ import asia.nana7mi.arirang.selfcheck.BuildConfig
 import asia.nana7mi.arirang.selfcheck.R
 import asia.nana7mi.arirang.selfcheck.checker.Check
 import asia.nana7mi.arirang.selfcheck.checker.CheckRegistry
+import asia.nana7mi.arirang.selfcheck.checker.ClipboardChecker
 import asia.nana7mi.arirang.selfcheck.model.CheckDefinitions
 import asia.nana7mi.arirang.selfcheck.report.CheckReport
 import kotlinx.coroutines.Dispatchers
@@ -40,10 +41,16 @@ class SelfCheckActivity : ComponentActivity() {
     private val viewModel: SelfCheckViewModel by viewModels {
         object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                SelfCheckViewModel(
-                    if (returnObservations) CheckRegistry.observationChecks else CheckRegistry.checks
-                ) as T
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                val requestId = intent.getStringExtra(SelfCheckContract.EXTRA_REQUEST_ID).orEmpty()
+                val probeClipboard = returnObservations &&
+                    intent.getBooleanExtra(SelfCheckContract.EXTRA_PROBE_CLIPBOARD, false) &&
+                    requestId.isNotBlank()
+                val baseChecks = if (returnObservations) CheckRegistry.observationChecks else CheckRegistry.checks
+                val focusState = kotlinx.coroutines.flow.MutableStateFlow(false)
+                val checks = if (probeClipboard) baseChecks + ClipboardChecker(requestId, focusState) else baseChecks
+                return SelfCheckViewModel(checks, focusState) as T
+            }
         }
     }
 
@@ -112,6 +119,11 @@ class SelfCheckActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        viewModel.setWindowFocus(hasFocus)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (pendingExport.isNotEmpty()) {
@@ -161,7 +173,11 @@ class SelfCheckActivity : ComponentActivity() {
         if (missing.isEmpty()) {
             viewModel.rerun(this)
         } else {
-            permissionLauncher.launch(missing.toTypedArray())
+            runCatching { permissionLauncher.launch(missing.toTypedArray()) }
+                .onFailure {
+                    Log.w(CheckDefinitions.PHONE_DIAG_TAG, "Failed to request missing permissions; running checks directly", it)
+                    viewModel.rerun(this)
+                }
         }
     }
 

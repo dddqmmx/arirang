@@ -3,10 +3,13 @@ package asia.nana7mi.arirang.selfcheck.checker
 import android.Manifest
 import android.annotation.SuppressLint
 import asia.nana7mi.arirang.diagnostics.Observation
+import asia.nana7mi.arirang.diagnostics.ObservationProblems
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.util.Log
@@ -18,6 +21,9 @@ import asia.nana7mi.arirang.selfcheck.model.CheckState
 import asia.nana7mi.arirang.selfcheck.util.CheckUtils.readableMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class WifiChecker : SnapshotCheck() {
     override val titleRes: Int = R.string.self_check_wifi_title
@@ -29,7 +35,18 @@ class WifiChecker : SnapshotCheck() {
             return@withContext CheckResult(
                 CheckState.BLOCKED,
                 context.getString(R.string.self_check_permission_needed),
-                context.getString(R.string.self_check_wifi_permission_hint)
+                context.getString(R.string.self_check_wifi_permission_hint),
+                observations = listOf(
+                    Observation.problem("wifi/manager/currentSsid", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/manager/currentBssid", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/transport/currentSsid", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/transport/currentBssid", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/dhcp/ipAddress", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/dhcp/gateway", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/dhcp/dns1", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/dhcp/dns2", ObservationProblems.PERMISSION_DENIED),
+                    Observation.problem("wifi/scanResults", ObservationProblems.PERMISSION_DENIED)
+                )
             )
         }
 
@@ -38,6 +55,7 @@ class WifiChecker : SnapshotCheck() {
             val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
             val values = mutableListOf<String>()
 
+            val wifiEnabled = runCatching { wifiManager.isWifiEnabled }.getOrDefault(true)
             val connectionInfo = runCatching { wifiManager.connectionInfo }.getOrNull()
             values.add(
                 formatWifiInfoProbe(
@@ -99,6 +117,11 @@ class WifiChecker : SnapshotCheck() {
                 formatDhcpInfo(context, dhcpInfo),
                 scanSamples.takeIf { it.isNotBlank() }
             ).isNotEmpty()
+            val disconnectedProblem = if (!wifiEnabled || (connectionInfo?.networkId == -1 && transportInfo == null)) {
+                ObservationProblems.FEATURE_OFF
+            } else {
+                ObservationProblems.UNAVAILABLE
+            }
 
             Log.d(CheckDefinitions.PHONE_DIAG_TAG, "Wi-Fi check:\n" + values.joinToString("\n---\n"))
             CheckResult(
@@ -111,15 +134,23 @@ class WifiChecker : SnapshotCheck() {
                 if (hasWifiData) values.joinToString("\n\n") else context.getString(R.string.self_check_wifi_hidden),
                 observations = listOf("manager" to connectionInfo, "transport" to transportInfo).flatMap { (channel, info) ->
                     listOf(
-                        Observation.value("wifi/$channel/currentSsid", info?.ssid?.removeSurrounding("\"")?.takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() }),
-                        Observation.value("wifi/$channel/currentBssid", info?.bssid?.takeUnless { it.equals(REDACTED_MAC, ignoreCase = true) || it.isBlank() })
+                        Observation.value(
+                            "wifi/$channel/currentSsid",
+                            info?.ssid?.removeSurrounding("\"")?.takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() },
+                            disconnectedProblem
+                        ),
+                        Observation.value(
+                            "wifi/$channel/currentBssid",
+                            info?.bssid?.takeUnless { it.equals(REDACTED_MAC, ignoreCase = true) || it.isBlank() },
+                            disconnectedProblem
+                        )
                     )
                 } + listOf(
-                    Observation.value("wifi/dhcp/ipAddress", dhcpInfo?.let { intToIp(it.ipAddress) }),
-                    Observation.value("wifi/dhcp/gateway", dhcpInfo?.let { intToIp(it.gateway) }),
-                    Observation.value("wifi/dhcp/dns1", dhcpInfo?.let { intToIp(it.dns1) }),
-                    Observation.value("wifi/dhcp/dns2", dhcpInfo?.let { intToIp(it.dns2) }),
-                    Observation("wifi/scanResults", scans.map { Observation.tuple(it.SSID, it.BSSID.orEmpty().lowercase(java.util.Locale.ROOT)) }, if (scanRead.isFailure) "unavailable" else "")
+                    Observation.value("wifi/dhcp/ipAddress", dhcpInfo?.let { intToIp(it.ipAddress) }, disconnectedProblem),
+                    Observation.value("wifi/dhcp/gateway", dhcpInfo?.let { intToIp(it.gateway) }, disconnectedProblem),
+                    Observation.value("wifi/dhcp/dns1", dhcpInfo?.let { intToIp(it.dns1) }, disconnectedProblem),
+                    Observation.value("wifi/dhcp/dns2", dhcpInfo?.let { intToIp(it.dns2) }, disconnectedProblem),
+                    Observation("wifi/scanResults", scans.map { Observation.tuple(it.SSID, it.BSSID.orEmpty().lowercase(java.util.Locale.ROOT)) }, if (scanRead.isFailure) ObservationProblems.UNAVAILABLE else "")
                 )
             )
         } catch (e: Exception) {
@@ -127,14 +158,53 @@ class WifiChecker : SnapshotCheck() {
         }
     }
 
+    /**
+     * Reads [WifiInfo] from `ConnectivityManager`'s `NetworkCapabilities.transportInfo`.
+     *
+     * On Android 12+ synchronous `getNetworkCapabilities()` always redacts Wi-Fi identity,
+     * and when a VPN is active `activeNetwork` carries `VpnTransportInfo` rather than `WifiInfo`.
+     * Registering a short-lived `NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` for `TRANSPORT_WIFI`
+     * obtains the unredacted Wi-Fi transport info through the official public API.
+     */
     private fun readTransportWifiInfo(connectivityManager: ConnectivityManager?): WifiInfo? {
         connectivityManager ?: return null
-        return runCatching {
-            val network = connectivityManager.activeNetwork ?: return null
-            val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return null
-            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        val callbackResult = readTransportWifiInfoViaCallback(connectivityManager)
+        if (callbackResult != null && hasVisibleWifiIdentity(callbackResult)) {
+            return callbackResult
+        }
+        val syncResult = runCatching {
+            val network = connectivityManager.activeNetwork ?: return@runCatching null
+            val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return@runCatching null
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@runCatching null
             capabilities.transportInfo as? WifiInfo
         }.getOrNull()
+        return syncResult?.takeIf { hasVisibleWifiIdentity(it) } ?: callbackResult ?: syncResult
+    }
+
+    private fun readTransportWifiInfoViaCallback(connectivityManager: ConnectivityManager): WifiInfo? {
+        val latch = CountDownLatch(1)
+        val result = AtomicReference<WifiInfo?>(null)
+        val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val info = networkCapabilities.transportInfo as? WifiInfo ?: return
+                result.set(info)
+                if (hasVisibleWifiIdentity(info)) {
+                    latch.countDown()
+                }
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        return try {
+            connectivityManager.registerNetworkCallback(request, callback)
+            latch.await(TRANSPORT_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            result.get()
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -210,5 +280,6 @@ class WifiChecker : SnapshotCheck() {
 
     private companion object {
         private const val REDACTED_MAC = "02:00:00:00:00:00"
+        private const val TRANSPORT_CALLBACK_TIMEOUT_MS = 1200L
     }
 }

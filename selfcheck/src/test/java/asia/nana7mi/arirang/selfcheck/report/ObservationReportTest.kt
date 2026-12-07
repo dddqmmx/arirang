@@ -37,4 +37,17 @@ class ObservationReportTest {
         root.getJSONArray("observations").getJSONObject(0).put("values", JSONArray()).put("key", "../file")
         assertNull(SelfCheckContract.decode(root.toString()))
     }
+    @Test fun clipboardDigestIsSaltedByRequestIdAndProblemCodesRoundTrip() {
+        val digestA = SelfCheckContract.clipboardDigest("req-a", "hello")
+        val digestB = SelfCheckContract.clipboardDigest("req-b", "hello")
+        assertEquals(64, digestA.length)
+        assertNotEquals(digestA, digestB)
+        assertEquals(digestA, SelfCheckContract.clipboardDigest("req-a", "hello"))
+        val input = report.copy(observations = listOf(
+            Observation.problem("unique_identifier/serial", ObservationProblems.PLATFORM_RESTRICTED),
+            Observation.value("unique_identifier/widevineId", null, ObservationProblems.UNSUPPORTED_HAL),
+            Observation.value("clipboard/readDigest", digestA),
+        ))
+        assertEquals(input, SelfCheckContract.decode(SelfCheckContract.encode(input)))
+    }
 }

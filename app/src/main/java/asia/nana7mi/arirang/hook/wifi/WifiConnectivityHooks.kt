@@ -1,8 +1,11 @@
 package asia.nana7mi.arirang.hook.wifi
 
+import android.net.NetworkCapabilities
 import android.net.NetworkInfo
 import android.net.wifi.WifiInfo
+import android.os.Process
 import asia.nana7mi.arirang.hook.caller.Callers
+import asia.nana7mi.arirang.hook.target.Targets
 import asia.nana7mi.arirang.hook.xposed.HookBridge
 import asia.nana7mi.arirang.hook.xposed.HookLog
 import asia.nana7mi.arirang.hook.xposed.afterHookedMethod
@@ -16,21 +19,91 @@ import java.util.WeakHashMap
  * Closes SSID/BSSID leaks that bypass [WifiServiceImpl.getConnectionInfo].
  *
  * Apps commonly read:
- * - [android.net.NetworkCapabilities.getTransportInfo] as [WifiInfo]
+ * - [android.net.NetworkCapabilities.getTransportInfo] as [WifiInfo] (both sync and via
+ *   `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` on Android 12+)
  * - deprecated [NetworkInfo.getExtraInfo] (SSID)
  *
  * Both values are produced in system/wifi processes and parceled to the app, so
- * hooks stay system-level and rewrite identity on the write/set path rather than
- * injecting into third-party processes.
+ * hooks stay system-level and rewrite identity on the write/set and per-caller
+ * capability dispatch paths rather than injecting into third-party processes.
  */
 internal class WifiConnectivityHooks {
-    private val hookedClasses = Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>())
+    private val hookedClasses =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Class<*>, Boolean>()))
 
     fun hookConnectivitySurfaces(classLoader: ClassLoader) {
         hookNetworkCapabilities(classLoader)
         hookNetworkInfo(classLoader)
         hookWifiInfoWriteToParcel(classLoader)
         hookWifiNetworkAgentSpecifier(classLoader)
+        hookConnectivityCapabilityDispatch(classLoader)
+    }
+
+    /**
+     * Covers Android 12+ `NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` deliveries.
+     *
+     * `ConnectivityService` dispatches `NetworkCapabilities` on its own thread, where
+     * `Binder.getCallingUid()` reports `SYSTEM_UID`, so the `WifiInfo.writeToParcel` hook
+     * skips it as a platform caller. Hooking the per-caller sanitization method gives us the
+     * destined app's UID in `args[3]` and a fresh per-caller `NetworkCapabilities` copy whose
+     * unredacted `mTransportInfo` (`WifiInfo`) can be rewritten safely without mutating the
+     * platform's internal network state.
+     */
+    private fun hookConnectivityCapabilityDispatch(classLoader: ClassLoader) {
+        if (Process.myUid() != Process.SYSTEM_UID) return
+        Targets.onServiceClassPublished(CONNECTIVITY_SERVICE_NAME) { binder ->
+            hookCapabilityDispatchClass(binder.javaClass)
+        }
+        CONNECTIVITY_SERVICE_CLASSES
+            .firstNotNullOfOrNull { HookBridge.findClassQuietly(it, classLoader) }
+            ?.let(::hookCapabilityDispatchClass)
+    }
+
+    private fun hookCapabilityDispatchClass(serviceClass: Class<*>) {
+        if (!hookedClasses.add(serviceClass)) return
+        val hook = afterHookedMethod {
+            if (hasThrowable()) return@afterHookedMethod
+            val callingUid = (args.getOrNull(3) as? Number)?.toInt() ?: return@afterHookedMethod
+            if (!Callers.isSpoofableCaller(callingUid)) return@afterHookedMethod
+            val config = WifiConfig.identity.currentOrNull() ?: return@afterHookedMethod
+            val nc = result as? NetworkCapabilities ?: return@afterHookedMethod
+
+            val wifiInfo = runCatching {
+                HookBridge.getObjectField(nc, "mTransportInfo") as? WifiInfo
+            }.getOrNull() ?: (nc.transportInfo as? WifiInfo)
+            if (wifiInfo != null && !isAlreadySpoofed(wifiInfo, config) && !isRedactedWifiInfo(wifiInfo)) {
+                spoofedWifiInfo(config, wifiInfo)?.let { spoofed ->
+                    runCatching { HookBridge.setObjectField(nc, "mTransportInfo", spoofed) }
+                    HookLog.d(
+                        HookLog.Module.WIFI,
+                        "spoof ConnectivityService capability dispatch WifiInfo for uid=$callingUid"
+                    )
+                }
+            }
+
+            val ssid = runCatching { HookBridge.getObjectField(nc, "mSSID") as? String }.getOrNull()
+            if (isVisibleSsid(ssid) && ssid?.removeSurrounding("\"") != config.currentSsid) {
+                runCatching { HookBridge.setObjectField(nc, "mSSID", quoteSsid(config.currentSsid)) }
+            }
+        }
+        val handles =
+            HookBridge.hookAllMethodsQuietly(
+                serviceClass,
+                "createWithSensitiveInfoSanitizedIfNecessaryWhenParceled",
+                hook
+            ) + HookBridge.hookAllMethodsQuietly(
+                serviceClass,
+                "createWithLocationInfoSanitizedIfNecessaryWhenParceled",
+                hook
+            )
+        if (handles.isNotEmpty()) {
+            HookLog.i(
+                HookLog.Module.WIFI,
+                "hooked ${serviceClass.name} capability dispatch (${handles.size} method(s))"
+            )
+        } else {
+            hookedClasses.remove(serviceClass)
+        }
     }
 
     private fun hookNetworkCapabilities(classLoader: ClassLoader) {
@@ -453,6 +526,11 @@ internal class WifiConnectivityHooks {
 
     private companion object {
         private const val TYPE_WIFI = 1
+        private const val CONNECTIVITY_SERVICE_NAME = "connectivity"
+        private val CONNECTIVITY_SERVICE_CLASSES = listOf(
+            "android.net.connectivity.com.android.server.ConnectivityService",
+            "com.android.server.ConnectivityService"
+        )
         // ConnectivityManager.NETID_UNSET, the network id ConnectivityService stamps on the
         // WifiInfo it builds for NetworkCapabilities rather than receiving from the Wi-Fi stack.
         private const val PLATFORM_BROKER_NETWORK_ID = Int.MIN_VALUE

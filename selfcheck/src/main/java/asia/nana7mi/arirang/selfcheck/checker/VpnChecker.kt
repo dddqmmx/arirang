@@ -23,41 +23,76 @@ class VpnChecker : SnapshotCheck() {
     override suspend fun read(context: Context): CheckResult = withContext(Dispatchers.IO) {
         try {
             val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
-            
-            val vpnNetworks = connectivityManager?.allNetworks.orEmpty().filter { network ->
+
+            @Suppress("DEPRECATION")
+            val allNetworks = (connectivityManager?.allNetworks.orEmpty().toList() +
+                listOfNotNull(connectivityManager?.activeNetwork)).distinct()
+
+            val vpnNetworks = allNetworks.filter { network ->
                 val caps = connectivityManager?.getNetworkCapabilities(network)
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true ||
-                        (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                hasVpnCapability(caps)
             }
 
             val activeNetwork = connectivityManager?.activeNetwork
             val activeCaps = connectivityManager?.getNetworkCapabilities(activeNetwork)
-            val isActiveVpn = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true ||
-                    (activeCaps != null && !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+            @Suppress("DEPRECATION")
+            val activeLegacyVpn = runCatching {
+                connectivityManager?.activeNetworkInfo?.type == ConnectivityManager.TYPE_VPN
+            }.getOrDefault(false)
+            val isActiveVpn = hasVpnCapability(activeCaps) || activeLegacyVpn
+
+            // Inspect ConnectivityService's LinkProperties.interfaceName — the surface
+            // FuckVpnStatus.hideVpnInterfaces actually rewrites (in-process getifaddrs()
+            // cannot reach system_server and fails without INTERNET permission anyway).
+            val linkVpnInterfaces = allNetworks.mapNotNull { network ->
+                runCatching { connectivityManager?.getLinkProperties(network)?.interfaceName }.getOrNull()
+            }.filter { name ->
+                VPN_INTERFACE_PREFIXES.any { prefix -> name.startsWith(prefix, ignoreCase = true) }
+            }.distinct()
 
             val vpnInterfaces = runCatching {
                 NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                     .filter { it.isUp && VPN_INTERFACE_PREFIXES.any { prefix -> it.name.startsWith(prefix, ignoreCase = true) } }
             }.getOrDefault(emptyList())
 
-            val alwaysOnPackage = runCatching {
-                Settings.Secure.getString(context.contentResolver, ALWAYS_ON_VPN_KEY)
-            }.getOrNull()?.takeUnless { it.isBlank() }
-
-            val systemProxy = runCatching {
-                System.getProperty("http.proxyHost")?.takeUnless { it.isBlank() }?.let { host ->
-                    val port = System.getProperty("http.proxyPort")
-                    "$host:$port"
+            val alwaysOnValues = buildList {
+                runCatching {
+                    Settings.Secure.getString(context.contentResolver, ALWAYS_ON_VPN_KEY)
+                }.getOrNull()?.takeUnless { it.isBlank() }?.let { add(it) }
+                runCatching {
+                    Settings.Secure.getString(context.contentResolver, ALWAYS_ON_VPN_LOCKDOWN_KEY)
+                }.getOrNull()?.takeIf { it == "1" || it.equals("true", ignoreCase = true) }?.let {
+                    add("lockdown")
                 }
-            }.getOrNull()
+            }
+            val alwaysOnPackage = alwaysOnValues.firstOrNull { it != "lockdown" }
 
-            val isVpnDetected = vpnNetworks.isNotEmpty() || isActiveVpn || vpnInterfaces.isNotEmpty() || alwaysOnPackage != null
+            val observedProxies = buildList {
+                runCatching { connectivityManager?.defaultProxy }.getOrNull()?.let { proxy ->
+                    proxy.host?.takeUnless { it.isBlank() }?.let { add("$it:${proxy.port}") }
+                }
+                allNetworks.forEach { network ->
+                    runCatching { connectivityManager?.getLinkProperties(network)?.httpProxy }.getOrNull()?.let { proxy ->
+                        proxy.host?.takeUnless { it.isBlank() }?.let { add("$it:${proxy.port}") }
+                    }
+                }
+                runCatching {
+                    System.getProperty("http.proxyHost")?.takeUnless { it.isBlank() }?.let { host ->
+                        val port = System.getProperty("http.proxyPort")
+                        "$host:$port"
+                    }
+                }.getOrNull()?.let { add(it) }
+            }.distinct()
+            val systemProxy = observedProxies.firstOrNull()
+
+            val isVpnDetected = vpnNetworks.isNotEmpty() || isActiveVpn ||
+                linkVpnInterfaces.isNotEmpty() || vpnInterfaces.isNotEmpty() || alwaysOnValues.isNotEmpty()
 
             val observations = listOf(
                 Observation.value("vpn_status/transport", vpnNetworks.isNotEmpty() || isActiveVpn),
-                Observation("vpn_status/interfaces", vpnInterfaces.map { it.name }),
-                Observation("vpn_status/alwaysOn", listOfNotNull(alwaysOnPackage)),
-                Observation("vpn_status/proxy", listOfNotNull(systemProxy))
+                Observation("vpn_status/interfaces", linkVpnInterfaces),
+                Observation("vpn_status/alwaysOn", alwaysOnValues),
+                Observation("vpn_status/proxy", observedProxies)
             )
             if (!isVpnDetected) {
                 CheckResult(
@@ -217,8 +252,17 @@ class VpnChecker : SnapshotCheck() {
         else -> "TYPE_$type"
     }
 
+    private fun hasVpnCapability(caps: NetworkCapabilities?): Boolean {
+        caps ?: return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return true
+        val info = runCatching { caps.transportInfo }.getOrNull()
+        return info != null && info.javaClass.name.contains("VpnTransportInfo")
+    }
+
     private companion object {
         private const val ALWAYS_ON_VPN_KEY = "always_on_vpn_app"
+        private const val ALWAYS_ON_VPN_LOCKDOWN_KEY = "always_on_vpn_lockdown"
         private val VPN_INTERFACE_PREFIXES = listOf("tun", "ppp", "wg", "utun", "ipsec", "tap")
     }
 }

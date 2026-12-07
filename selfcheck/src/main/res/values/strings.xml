@@ -184,4 +184,7 @@
     <string name="self_check_select_none">Clear</string>
     <string name="self_check_observing_title">Collecting observations…</string>
     <string name="self_check_observing_subtitle">Returning results to Arirang</string>
+    <string name="self_check_clipboard_title">Clipboard Access</string>
+    <string name="self_check_nav_clipboard">Clipboard</string>
+    <string name="self_check_clipboard_empty">Clipboard returned empty or blocked</string>
 </resources>

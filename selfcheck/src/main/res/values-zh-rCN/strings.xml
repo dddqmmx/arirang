@@ -178,4 +178,7 @@
     <string name="self_check_select_none">清空</string>
     <string name="self_check_observing_title">正在采集观测数据…</string>
     <string name="self_check_observing_subtitle">完成后将自动返回给 Arirang</string>
+    <string name="self_check_clipboard_title">剪贴板读取</string>
+    <string name="self_check_nav_clipboard">剪贴板</string>
+    <string name="self_check_clipboard_empty">剪贴板返回为空或已拦截</string>
 </resources>

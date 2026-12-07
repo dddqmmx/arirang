@@ -1,7 +1,9 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
+import android.Manifest
 import android.content.ComponentName
 import asia.nana7mi.arirang.diagnostics.Observation
+import asia.nana7mi.arirang.diagnostics.ObservationProblems
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -160,14 +162,15 @@ class InstalledAppsChecker : SnapshotCheck() {
                 EnumResult(pkgs)
             }.getOrDefault(EnumResult.failed())
 
-            // 11. pm list packages via shell
+            // 11. pm list packages via shell (refused by Binder.shellCommand for untrusted_app on Android 10+)
             results["pm list packages (shell)"] = runCatching {
                 // Drain into our cache so a large output cannot block the child on a full pipe.
                 val output = java.io.File.createTempFile("package-observation", ".txt", context.cacheDir)
-                val process = ProcessBuilder("/system/bin/sh", "-c", "pm list packages 2>/dev/null")
+                val process = ProcessBuilder("/system/bin/sh", "-c", "pm list packages")
                     .redirectOutput(output).redirectErrorStream(true).start()
                 try {
-                    if (!process.waitFor(3, TimeUnit.SECONDS) || process.exitValue() != 0) return@runCatching EnumResult.failed()
+                    if (!process.waitFor(3, TimeUnit.SECONDS)) return@runCatching EnumResult.failed()
+                    if (process.exitValue() != 0) return@runCatching EnumResult.restricted()
                     val bytes = output.inputStream().use { it.readNBytes(asia.nana7mi.arirang.diagnostics.SelfCheckContract.MAX_BYTES + 1) }
                     if (bytes.size > asia.nana7mi.arirang.diagnostics.SelfCheckContract.MAX_BYTES) return@runCatching EnumResult.failed()
                     val pkgs = bytes.toString(Charsets.UTF_8).lineSequence().filter { it.startsWith("package:") }
@@ -179,14 +182,45 @@ class InstalledAppsChecker : SnapshotCheck() {
                 }
             }.getOrDefault(EnumResult.failed())
 
+            // 12. queryBroadcastReceivers - exercises queryIntentReceivers hook
+            results["queryBroadcastReceivers(BOOT_COMPLETED)"] = runCatching {
+                val intent = Intent(Intent.ACTION_BOOT_COMPLETED)
+                val pkgs = pm.queryBroadcastReceivers(intent, 0)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .distinct()
+                    .filter { it != selfPkg }
+                    .sorted()
+                EnumResult(pkgs)
+            }.getOrDefault(EnumResult.failed())
+
+            // 13. queryIntentServices - exercises queryIntentServices hook
+            results["queryIntentServices(InputMethod)"] = runCatching {
+                val intent = Intent("android.view.InputMethod")
+                val pkgs = pm.queryIntentServices(intent, 0)
+                    .mapNotNull { it.serviceInfo?.packageName }
+                    .distinct()
+                    .filter { it != selfPkg }
+                    .sorted()
+                EnumResult(pkgs)
+            }.getOrDefault(EnumResult.failed())
+
+            // 14. getPackagesHoldingPermissions - exercises ComputerEngine.getPackageStates hook
+            results["getPackagesHoldingPermissions(INTERNET)"] = runCatching {
+                val pkgs = pm.getPackagesHoldingPermissions(arrayOf(Manifest.permission.INTERNET), 0)
+                    .map { it.packageName }
+                    .distinct()
+                    .filter { it != selfPkg }
+                    .sorted()
+                EnumResult(pkgs)
+            }.getOrDefault(EnumResult.failed())
+
             val content = results.entries.joinToString("\n\n") { (name, result) ->
-                "$name: ${if (result.failed) "unavailable" else result.pkgs.size.toString()}\n" +
+                "$name: ${if (result.problem.isNotEmpty()) result.problem else result.pkgs.size.toString()}\n" +
                     result.pkgs.take(20).joinToString("\n")
             }
             CheckResult(CheckState.VISIBLE, context.getString(R.string.self_check_status_visible), content,
                 observations = results.entries.mapIndexed { index, entry ->
-                    Observation("package_list/channel/$index", entry.value.pkgs,
-                        if (entry.value.failed) "unavailable" else "")
+                    Observation("package_list/channel/$index", entry.value.pkgs, entry.value.problem)
                 })
         } catch (e: Exception) {
             CheckResult(
@@ -199,10 +233,11 @@ class InstalledAppsChecker : SnapshotCheck() {
 
     private data class EnumResult(
         val pkgs: List<String>,
-        val failed: Boolean = false
+        val problem: String = ""
     ) {
         companion object {
-            fun failed() = EnumResult(emptyList(), failed = true)
+            fun failed() = EnumResult(emptyList(), problem = ObservationProblems.UNAVAILABLE)
+            fun restricted() = EnumResult(emptyList(), problem = ObservationProblems.PLATFORM_RESTRICTED)
         }
     }
 

@@ -31,9 +31,12 @@ object CheckDefinitions {
         "ro.product.vendor.model",
         "ro.product.vendor.brand",
         "ro.product.vendor.manufacturer",
+        "ro.product.vendor.device",
+        "ro.product.vendor.name",
         "ro.product.system.model",
         "ro.product.odm.model",
         "ro.product.bootimage.brand",
+        "ro.board.platform",
         "ro.bootimage.build.fingerprint",
         "ro.vendor.build.fingerprint",
         "ro.odm.build.fingerprint",
@@ -95,6 +98,7 @@ object CheckDefinitions {
         add(android.Manifest.permission.READ_PHONE_NUMBERS)
         add(android.Manifest.permission.GET_ACCOUNTS)
         add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        add(android.Manifest.permission.BLUETOOTH_SCAN)
         add(android.Manifest.permission.NEARBY_WIFI_DEVICES)
         if (android.os.Build.VERSION.SDK_INT >= 37) {
             add("android.permission.ACCESS_LOCAL_NETWORK")

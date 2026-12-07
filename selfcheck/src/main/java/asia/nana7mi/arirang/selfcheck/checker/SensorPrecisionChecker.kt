@@ -1,10 +1,12 @@
 package asia.nana7mi.arirang.selfcheck.checker
 
 import android.content.Context
+import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import asia.nana7mi.arirang.diagnostics.Observation
+import asia.nana7mi.arirang.diagnostics.ObservationProblems
 import asia.nana7mi.arirang.selfcheck.R
 import asia.nana7mi.arirang.selfcheck.model.CheckDefinitions
 import asia.nana7mi.arirang.selfcheck.model.CheckResult
@@ -18,15 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * The sensor samples arriving in this process, without reading configuration.
  *
- * The only [continuous] check: its section is a **live** reading rather than a snapshot, so the
- * flow emits the settled first reading and then keeps emitting at [LIVE_INTERVAL_MS] until the
- * collector stops. That keeps the sampling in one place instead of two — this same measurement
- * used to be written once as a check and once inside the activity for the live monitor, which is
- * why the two could disagree about what a level meant.
- *
- * Listeners are released in the [channelFlow]'s `finally`, so a section that is no longer being
- * watched — a run that took only its first result, a monitor the user stopped, an activity that
- * went away — costs the sensor service nothing.
+ * Watches all default continuous and on-change non-privileged sensors available on the device so
+ * precision rules on any standard sensor type receive real sample evidence.
  */
 class SensorPrecisionChecker : Check {
 
@@ -47,32 +42,47 @@ class SensorPrecisionChecker : Check {
             return@channelFlow
         }
 
-        val watched = CheckDefinitions.SENSOR_TYPES.filter { manager.getDefaultSensor(it.key) != null }
+        val watched = discoverWatchedSensors(manager)
         if (watched.isEmpty()) {
             send(noSensor(context))
             return@channelFlow
         }
 
         val latest = ConcurrentHashMap<Int, FloatArray>()
-        val listeners = watched.entries.associate { (type, _) ->
+        val listeners = watched.entries.associate { (type, entry) ->
             type to object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
-                    latest[type] = event.values.copyOf(3)
+                    val count = minOf(3, event.values.size)
+                    if (count > 0) {
+                        latest[type] = event.values.copyOf(count)
+                    }
                 }
 
-                override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             }
         }
 
+        val continuousTypes = watched.filterValues { it.sensor.reportingMode == Sensor.REPORTING_MODE_CONTINUOUS }.keys
+
         try {
             listeners.forEach { (type, listener) ->
-                manager.registerListener(listener, manager.getDefaultSensor(type), SensorManager.SENSOR_DELAY_NORMAL)
+                val sensor = watched[type]?.sensor ?: return@forEach
+                runCatching {
+                    manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+                }
             }
 
-            // The settled reading: every watched sensor answered, or the bound says reporting what
-            // there is beats waiting longer. A run takes this one and stops here.
+            // Wait until every continuous sensor has answered (and allow on-change sensors their
+            // initial callback) up to the bounded timeout.
             withTimeoutOrNull(FIRST_READING_TIMEOUT_MS) {
-                while (latest.size < watched.size) delay(POLL_INTERVAL_MS)
+                while (latest.size < watched.size) {
+                    if (continuousTypes.isNotEmpty() && continuousTypes.all { latest.containsKey(it) }) {
+                        // Give on-change sensors a brief grace window to deliver their initial value.
+                        delay(ON_CHANGE_GRACE_MS)
+                        break
+                    }
+                    delay(POLL_INTERVAL_MS)
+                }
             }
             send(read(context, watched, latest))
 
@@ -81,29 +91,76 @@ class SensorPrecisionChecker : Check {
                 send(read(context, watched, latest))
             }
         } finally {
-            listeners.values.forEach { manager.unregisterListener(it) }
+            listeners.values.forEach { runCatching { manager.unregisterListener(it) } }
         }
+    }
+
+    private fun discoverWatchedSensors(manager: SensorManager): LinkedHashMap<Int, WatchedSensor> {
+        val result = linkedMapOf<Int, WatchedSensor>()
+        CheckDefinitions.SENSOR_TYPES.forEach { (type, label) ->
+            manager.getDefaultSensor(type)?.let { sensor ->
+                result[type] = WatchedSensor(sensor, label, primaryDisplay = true)
+            }
+        }
+        runCatching { manager.getSensorList(Sensor.TYPE_ALL).orEmpty() }.getOrDefault(emptyList()).forEach { sensor ->
+            val type = sensor.type
+            if (type <= 0 || type in result || type >= Sensor.TYPE_DEVICE_PRIVATE_BASE) return@forEach
+            if (type in PERMISSION_GATED_TYPES) return@forEach
+            if (sensor.reportingMode != Sensor.REPORTING_MODE_CONTINUOUS &&
+                sensor.reportingMode != Sensor.REPORTING_MODE_ON_CHANGE
+            ) {
+                return@forEach
+            }
+            val defaultSensor = manager.getDefaultSensor(type) ?: return@forEach
+            result[type] = WatchedSensor(defaultSensor, defaultSensor.name, primaryDisplay = false)
+        }
+        return result
     }
 
     private fun read(
         context: Context,
-        watched: Map<Int, String>,
+        watched: Map<Int, WatchedSensor>,
         latest: Map<Int, FloatArray>,
     ): CheckResult {
-        val readings = watched.mapNotNull { (type, name) -> latest[type]?.let { name to it } }
-        if (readings.isEmpty()) {
+        val observations = watched.keys.map { type ->
+            val samples = latest[type]
+            if (samples != null && samples.isNotEmpty()) {
+                Observation("sensor/samples/$type", samples.map { it.toString() })
+            } else {
+                Observation.problem("sensor/samples/$type", ObservationProblems.NO_SIGNAL)
+            }
+        }
+
+        val displayReadings = watched.mapNotNull { (type, entry) ->
+            if (!entry.primaryDisplay) return@mapNotNull null
+            latest[type]?.let { entry.label to it }
+        }.ifEmpty {
+            watched.mapNotNull { (type, entry) -> latest[type]?.let { entry.label to it } }.take(8)
+        }
+
+        if (displayReadings.isEmpty()) {
             return CheckResult(
                 CheckState.BLOCKED,
                 context.getString(R.string.self_check_status_not_visible),
-                context.getString(R.string.self_check_sensor_precision_no_sensor)
+                context.getString(R.string.self_check_sensor_precision_no_sensor),
+                observations = observations
             )
         }
 
-        val worst = readings.maxOf { decimalPlaces(it.second) }
+        val worst = displayReadings.maxOf { decimalPlaces(it.second) }
         val content = buildString {
-            for ((name, values) in readings) {
+            for ((name, values) in displayReadings) {
                 appendLine("$name:")
-                appendLine("  X: ${values[0]}  Y: ${values[1]}  Z: ${values[2]}")
+                val axes = values.mapIndexed { idx, v ->
+                    val axis = when (idx) {
+                        0 -> "X"
+                        1 -> "Y"
+                        2 -> "Z"
+                        else -> "V$idx"
+                    }
+                    "$axis: $v"
+                }.joinToString("  ")
+                appendLine("  $axes")
                 appendLine("  → ${decimalPlaces(values)} decimal place(s)")
             }
             appendLine(context.getString(R.string.self_check_sensor_precision_worst, worst))
@@ -112,9 +169,7 @@ class SensorPrecisionChecker : Check {
             CheckState.VISIBLE,
             context.getString(R.string.self_check_status_visible),
             content,
-            latest.entries.map { (type, samples) ->
-                Observation("sensor/samples/$type", samples.map { it.toString() })
-            }
+            observations = observations
         )
     }
 
@@ -132,12 +187,24 @@ class SensorPrecisionChecker : Check {
         context.getString(R.string.self_check_sensor_precision_no_sensor)
     )
 
-    private companion object {
-        /** How long the settled first reading waits for every watched sensor to answer. */
-        const val FIRST_READING_TIMEOUT_MS = 2000L
+    private data class WatchedSensor(
+        val sensor: Sensor,
+        val label: String,
+        val primaryDisplay: Boolean
+    )
 
-        /** How often that wait re-checks, and how often the reading is re-sent while live. */
+    private companion object {
+        const val FIRST_READING_TIMEOUT_MS = 2000L
+        const val ON_CHANGE_GRACE_MS = 250L
         const val POLL_INTERVAL_MS = 50L
         const val LIVE_INTERVAL_MS = 500L
+
+        private val PERMISSION_GATED_TYPES = setOf(
+            Sensor.TYPE_HEART_RATE,
+            Sensor.TYPE_HEART_BEAT,
+            Sensor.TYPE_STEP_COUNTER,
+            Sensor.TYPE_STEP_DETECTOR,
+            Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT
+        )
     }
 }

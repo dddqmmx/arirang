@@ -3,6 +3,7 @@ package asia.nana7mi.arirang.selfcheck.checker
 import android.Manifest
 import android.annotation.SuppressLint
 import asia.nana7mi.arirang.diagnostics.Observation
+import asia.nana7mi.arirang.diagnostics.ObservationProblems
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -42,10 +43,14 @@ class LocationChecker : SnapshotCheck() {
     @SuppressLint("MissingPermission")
     override suspend fun read(context: Context): CheckResult = withContext(Dispatchers.IO) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            val denied = CHANNELS.flatMap { channel ->
+                FIELDS.map { field -> Observation.problem("location/$channel/$field", ObservationProblems.PERMISSION_DENIED) }
+            }
             return@withContext CheckResult(
                 CheckState.BLOCKED,
                 context.getString(R.string.self_check_permission_needed),
-                context.getString(R.string.self_check_location_permission_hint)
+                context.getString(R.string.self_check_location_permission_hint),
+                observations = denied
             )
         }
 
@@ -54,9 +59,18 @@ class LocationChecker : SnapshotCheck() {
             val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
             val values = mutableListOf<String>()
 
+            val locationEnabled = runCatching { locationManager.isLocationEnabled }.getOrDefault(true)
+            val nativeMissingProblem = if (!locationEnabled) ObservationProblems.FEATURE_OFF else ObservationProblems.NO_SIGNAL
+            val fusedMissingProblem = if (!locationEnabled) ObservationProblems.FEATURE_OFF else ObservationProblems.GMS_UNAVAILABLE
+
             val nativeCache = runCatching {
-                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.FUSED_PROVIDER
+                ).firstNotNullOfOrNull { provider ->
+                    runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
+                }
             }.getOrNull()
             values.add(formatLocationProbe(context, context.getString(R.string.self_check_location_native_cache), nativeCache))
 
@@ -104,18 +118,21 @@ class LocationChecker : SnapshotCheck() {
                 if (hasLocation) context.getString(R.string.self_check_status_visible) else context.getString(R.string.self_check_status_not_visible),
                 values.joinToString("\n\n"),
                 observations = listOf(
-                    "nativeCache" to nativeCache, "nativeRealtime" to nativeRealtime,
-                    "fusedCache" to fusedCache, "fusedRealtime" to fusedRealtime,
-                    "fusedUpdates" to fusedUpdates, "nativeUpdates" to nativeUpdates
-                ).flatMap { (channel, location) ->
+                    Triple("nativeCache", nativeCache, nativeMissingProblem),
+                    Triple("nativeRealtime", nativeRealtime, nativeMissingProblem),
+                    Triple("fusedCache", fusedCache, fusedMissingProblem),
+                    Triple("fusedRealtime", fusedRealtime, fusedMissingProblem),
+                    Triple("fusedUpdates", fusedUpdates, fusedMissingProblem),
+                    Triple("nativeUpdates", nativeUpdates, nativeMissingProblem)
+                ).flatMap { (channel, location, missingProblem) ->
                     val prefix = "location/$channel/"
                     listOf(
-                        Observation.value(prefix + "latitude", location?.latitude),
-                        Observation.value(prefix + "longitude", location?.longitude),
-                        Observation.value(prefix + "altitude", location?.altitude),
-                        Observation.value(prefix + "accuracy", location?.accuracy),
-                        Observation.value(prefix + "speed", location?.speed),
-                        Observation.value(prefix + "bearing", location?.bearing)
+                        Observation.value(prefix + "latitude", location?.latitude, missingProblem),
+                        Observation.value(prefix + "longitude", location?.longitude, missingProblem),
+                        Observation.value(prefix + "altitude", location?.altitude, missingProblem),
+                        Observation.value(prefix + "accuracy", location?.accuracy, missingProblem),
+                        Observation.value(prefix + "speed", location?.speed, missingProblem),
+                        Observation.value(prefix + "bearing", location?.bearing, missingProblem)
                     )
                 }
             )
@@ -126,20 +143,28 @@ class LocationChecker : SnapshotCheck() {
 
     @SuppressLint("MissingPermission")
     private fun awaitNativeCurrentLocation(context: Context, locationManager: LocationManager): Location? {
-        val latch = CountDownLatch(1)
-        var result: Location? = null
-        runCatching {
-            locationManager.getCurrentLocation(
-                LocationManager.GPS_PROVIDER,
-                null,
-                ContextCompat.getMainExecutor(context)
-            ) { location ->
-                result = location
-                latch.countDown()
+        val candidates = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.FUSED_PROVIDER
+        ).filter { provider ->
+            runCatching { locationManager.isProviderEnabled(provider) }.getOrDefault(false)
+        }.ifEmpty { listOf(LocationManager.GPS_PROVIDER) }
+
+        val executor = ContextCompat.getMainExecutor(context)
+        for (provider in candidates) {
+            val latch = CountDownLatch(1)
+            val result = AtomicReference<Location?>(null)
+            runCatching {
+                locationManager.getCurrentLocation(provider, null, executor) { location ->
+                    result.set(location)
+                    latch.countDown()
+                }
+                latch.await(1500L, TimeUnit.MILLISECONDS)
             }
-            latch.await(2500L, TimeUnit.MILLISECONDS)
+            result.get()?.let { return it }
         }
-        return result
+        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -233,5 +258,10 @@ class LocationChecker : SnapshotCheck() {
 
     private companion object {
         private const val LOCATION_UPDATES_TIMEOUT_MS = 5000L
+        private val CHANNELS = listOf(
+            "nativeCache", "nativeRealtime", "fusedCache",
+            "fusedRealtime", "fusedUpdates", "nativeUpdates"
+        )
+        private val FIELDS = listOf("latitude", "longitude", "altitude", "accuracy", "speed", "bearing")
     }
 }

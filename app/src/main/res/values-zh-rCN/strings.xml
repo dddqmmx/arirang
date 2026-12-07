@@ -565,4 +565,18 @@
     <string name="diagnostics_invalid_result">selfcheck 返回的数据无效、过期或版本不兼容。</string>
     <string name="diagnostics_no_rules">没有适用于本次 selfcheck 观测的配置规则。</string>
     <string name="diagnostics_no_rules_short">无需观测</string>
+    <string name="diagnostics_restricted">受系统或硬件限制</string>
+    <string name="diagnostics_restricted_short">受限</string>
+    <string name="diagnostics_observable_match_short">可观测项一致</string>
+    <string name="diagnostics_badge_check_observable_restricted">观测：%1$s (%2$d/%3$d · %4$d项受限)</string>
+    <string name="diagnostics_problem_platform_restricted">受 Android 权限或 SELinux 限制（普通应用无法读取）</string>
+    <string name="diagnostics_problem_permission_denied">未授予运行时权限</string>
+    <string name="diagnostics_problem_unsupported_hal">设备或系统不支持该硬件 HAL</string>
+    <string name="diagnostics_problem_feature_off">系统开关未开启或未连接</string>
+    <string name="diagnostics_problem_sensor_absent">当前设备无此传感器类型</string>
+    <string name="diagnostics_problem_no_signal">采样窗口内未收到外部广播或传感器事件</string>
+    <string name="diagnostics_problem_gms_unavailable">Google Play 服务不可用或请求超时</string>
+    <string name="diagnostics_problem_slot_absent">当前设备无此 SIM 卡槽</string>
+    <string name="diagnostics_problem_truncated">观测集合超过传输上限已截断</string>
+    <string name="diagnostics_problem_interactive_policy">当前策略为「询问」，需手动交互确认</string>
 </resources>

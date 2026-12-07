@@ -49,15 +49,26 @@ root 创建客户端状态目录后设置 app UID/GID 和 0755，避免 umask 07
 }
 ```
 
-字符串数组支持标量、完整集合和传感器样本。集合中的组合身份使用 JSON 数组编码，避免名称中分隔符造成歧义。空列表且没有 problem 表示成功读到空集合；缺少 key 或 problem 非空表示无法确认。协议限制为 192 KiB、512 个 key，每个 key 唯一，拒绝未来 schema 和非字符串值。大型集合在发送端截断并标记 truncated，客户端将其视为不完整证据，避免 Binder 超限让整次观测丢失。身份数据只通过这次 Activity result 返回，Hook 状态文件不写入这些原始观测值。
+字符串数组支持标量、完整集合和传感器样本。集合中的组合身份使用 JSON 数组编码，避免名称中分隔符造成歧义。空列表且没有 problem 表示成功读到空集合；缺少 key 或 problem 非空表示无法确认或受平台/硬件限制。协议限制为 256 KiB、512 个 key，每个 key 唯一，拒绝未来 schema 和非字符串值。大型集合在发送端截断并标记 `truncated`，客户端将其视为不完整证据，避免 Binder 超限让整次观测丢失。身份数据只通过这次 Activity result 返回，Hook 状态文件不写入这些原始观测值；剪贴板探针仅传递按 `requestId` 加盐的 SHA-256 摘要，不传递原文。
 
 ## 判断范围
 
 安装成功、降级、失败、跳过和未知是安装证据。当前启动标识无法确认、旧启动文件、生产者明确报告的配置加载失败或未知、旧进程代次快照或配置版本不符都不会作为当前安装成功的证据。缺失的必要层保持未知，即使另一层报告成功。
 
-观测比对只证明 selfcheck 应用及本次调用的接口：包括设备字段、标识符、SIM 配置、Wi-Fi、蓝牙配对列表、定位各通道、传感器列表和精度、应用可见性、VPN 隐藏、时区和语言。定位/系统设置会解析 selfcheck 的单应用覆盖；应用列表会解析默认规则、模板继承及黑白名单，并保留业务规则中的 Android/Arirang/自身豁免；传感器精度按 native 的 1 位、2 位、整数规则判断。
+观测比对只证明 selfcheck 应用及本次调用的接口，覆盖全部 11 项业务功能：
+- **设备信息**：`Build.*` 与全局 `resetprop` 属性（含分区级 `ro.product.vendor.*`、`ro.product.system.model`、`ro.product.odm.model`、`ro.board.platform` 及各分区 `fingerprint`）。
+- **唯一标识符**：`androidId`、`gaid`、`appSetId`、`widevineDrmId`（检查 Widevine HAL 支持性）与 `tacBySlot`（支持从 `imeiBySlot` 前 8 位推导）。`Build.getSerial()`、`ro.serialno`/`ro.boot.serialno` 与 `getImei(slot)` 在 Android 10+ 仍会执行探测，若被系统权限或 SELinux 拒绝则标记 `platform_restricted`（`RESTRICTED`）；若意外返回非预期值仍立即报告 `MISMATCH`。
+- **SIM 卡信息**：`SubscriptionManager`（含 `getPhoneNumber(subId)` 回退）、`TelephonyManager` 主卡字段及 `gsm.sim.operator.*`/`gsm.operator.*` 属性。
+- **Wi-Fi**：`WifiManager.connectionInfo`、`ConnectivityManager` `NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` 的 `transportInfo`（并由 `WifiConnectivityHooks` 覆盖 `ConnectivityService` 回调分发路径）、`DhcpInfo` 与扫描列表。
+- **蓝牙**：适配器名称、`Settings.Global`/`Settings.Secure` 设备与蓝牙名、已配对列表，以及基于 `BLUETOOTH_SCAN` 的限时 BLE 主动扫描（隐藏模式要求空集，替换模式要求非空子集；无周边广播时标记 `no_signal` 而不误报一致）。
+- **定位**：原生缓存/实时/更新与 Fused 缓存/实时/更新 6 个通道，支持按包覆盖与多 Provider 回退。
+- **传感器**：隐藏全部、黑名单、注入、非自定义覆盖规则（`TYPED_OVERRIDES`）、厂商关键词替换（`NO_SUBSTRING_CI`）以及全部默认连续/变化型传感器的事件精度；设备上不存在的传感器类型标记 `sensor_absent`。
+- **应用列表**：14 个通道，覆盖 `getInstalledApplications`、`getInstalledPackages`、各类 `queryIntent*`（含广播接收器与服务）、`queryContentProviders`、UID 枚举、`getPreferredActivities`、`getPackagesHoldingPermissions` 以及 `pm list packages`（被 `Binder.shellCommand` 拒绝时标记 `platform_restricted`，若可执行且泄露仍报告 `MISMATCH`）。
+- **VPN 状态**：`ConnectivityManager` 传输类型、`LinkProperties.interfaceName`、`always_on_vpn_app`/`lockdown` 及 `defaultProxy`/`LinkProperties.httpProxy`。
+- **系统设置**：时区 5 通道与语言 5 通道（解析单应用覆盖）。
+- **剪贴板**：当策略为 `ALLOW` 或 `DENY` 时，由管理端在不覆写用户现有剪贴板的前提下生成加盐摘要（仅在剪贴板为空时暂存 `EXTRA_IS_SENSITIVE` 临时探针并在返回后清理），`selfcheck` 在获得窗口焦点后读取并返回加盐摘要进行闭环验证；当策略为 `ASK` 时不触发弹窗，标记 `interactive_policy`（`RESTRICTED`）。
 
-剪贴板缺少受控测试内容时，无法被动证明允许/拒绝/询问策略；蓝牙主动扫描（启用非 `unchangedScanResults` 时生成 `UNSUPPORTED` 未验证项）及部分传感器替换配置也缺少足够观测。已有期望项缺少观测时显示无法验证。没有适用于 selfcheck 的配置规则时单独显示，不声明一致。未建立已有 IPC 连接的生产者保持缺少安装上报。实际设备的权限、ROM 和采样范围可能让其他字段无法确认。
+仅当某功能存在至少 1 项真实匹配且无任何 `MISMATCH`/`UNKNOWN` 项时，其可观测范围判定为一致（若含 `RESTRICTED` 项，徽章与展开详情均会显式标出受限项数量与具体原因）；若全部项均受限（无真实匹配），结果保持 `RESTRICTED` 并归入“待验证”，绝不误报一致。缺少权限、开关关闭、无外部广播、GMS 不可用、截断或缺失观测均保持 `UNKNOWN` 并展示对应中文/英文/日文原因。
 
 ## 已修复的诊断准确性问题（2026-11-30）
 

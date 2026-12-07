@@ -37,7 +37,7 @@ class HookEvidencePolicyTest {
                 feature(ConfigIds.WIFI, true, StatusState.OK, Verification.MATCH),
                 feature(ConfigIds.BLUETOOTH, true, StatusState.OK, Verification.NOT_RUN),
                 feature(ConfigIds.LOCATION, true, StatusState.OK, Verification.PARTIAL),
-                feature(ConfigIds.CLIPBOARD, true, StatusState.OK, Verification.NOT_APPLICABLE),
+                feature(ConfigIds.CLIPBOARD, true, StatusState.OK, Verification.RESTRICTED),
                 feature(ConfigIds.VPN_STATUS, false, StatusState.SKIPPED, Verification.DISABLED),
                 feature(ConfigIds.SIM, true, StatusState.OK, Verification.MISMATCH),
                 feature(ConfigIds.SENSOR, true, StatusState.DEGRADED, Verification.NOT_RUN)

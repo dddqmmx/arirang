@@ -44,6 +44,7 @@ import asia.nana7mi.arirang.data.config.ConfigIds
 import asia.nana7mi.arirang.data.diagnostics.*
 import asia.nana7mi.arirang.data.status.StatusLayer
 import asia.nana7mi.arirang.data.status.StatusState
+import asia.nana7mi.arirang.diagnostics.ObservationProblems
 import java.text.DateFormat
 import java.util.Date
 
@@ -476,8 +477,9 @@ private fun FeatureStatusRowCard(
                             } else {
                                 val mismatched = item.comparison.rows.filter { it.state == Verification.MISMATCH }
                                 val unverified = item.comparison.rows.filter { it.state == Verification.UNKNOWN }
+                                val restricted = item.comparison.rows.filter { it.state == Verification.RESTRICTED }
                                 val matched = item.comparison.rows.count { it.state == Verification.MATCH }
-                                (mismatched + unverified).forEach { row ->
+                                (mismatched + unverified + restricted).forEach { row ->
                                     ComparisonDetail(row)
                                 }
                                 if (matched > 0) {
@@ -624,17 +626,20 @@ private fun ComparisonDetail(row: ComparisonRow) {
                     color = if (isMismatch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (row.expected.isNotEmpty() || row.state != Verification.RESTRICTED) {
+                Text(
+                    text = stringResource(R.string.diagnostics_expected, row.expected.joinToString().ifEmpty { "∅" }),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val actualText = when {
+                row.problem.isNotEmpty() -> stringResource(observationProblemLabel(row.problem))
+                row.actual == null -> stringResource(R.string.diagnostics_no_observation)
+                else -> row.actual.joinToString().ifEmpty { "∅" }
+            }
             Text(
-                text = stringResource(R.string.diagnostics_expected, row.expected.joinToString().ifEmpty { "∅" }),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = stringResource(
-                    R.string.diagnostics_actual,
-                    row.actual?.joinToString()?.ifEmpty { "∅" }
-                        ?: stringResource(R.string.diagnostics_no_observation)
-                ),
+                text = stringResource(R.string.diagnostics_actual, actualText),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isMismatch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -646,13 +651,31 @@ private fun ComparisonDetail(row: ComparisonRow) {
 private fun verificationBadgeText(comparison: FeatureComparison): String {
     val rows = comparison.rows
     val matched = rows.count { it.state == Verification.MATCH }
+    val restricted = rows.count { it.state == Verification.RESTRICTED }
+    val observableTotal = rows.size - restricted
     return when (comparison.state) {
-        Verification.MATCH, Verification.PARTIAL, Verification.MISMATCH -> if (rows.isNotEmpty()) {
-            stringResource(
+        Verification.MATCH -> when {
+            rows.isNotEmpty() && restricted > 0 -> stringResource(
+                R.string.diagnostics_badge_check_observable_restricted,
+                stringResource(R.string.diagnostics_observable_match_short),
+                matched,
+                observableTotal,
+                restricted
+            )
+            rows.isNotEmpty() -> stringResource(
                 R.string.diagnostics_badge_check_ratio,
                 stringResource(verificationShortLabel(comparison.state)),
                 matched,
                 rows.size
+            )
+            else -> stringResource(R.string.diagnostics_badge_check, stringResource(verificationShortLabel(comparison.state)))
+        }
+        Verification.PARTIAL, Verification.MISMATCH -> if (rows.isNotEmpty()) {
+            stringResource(
+                R.string.diagnostics_badge_check_ratio,
+                stringResource(verificationShortLabel(comparison.state)),
+                matched,
+                if (restricted > 0 && observableTotal > 0) observableTotal else rows.size
             )
         } else {
             stringResource(R.string.diagnostics_badge_check, stringResource(verificationShortLabel(comparison.state)))
@@ -684,8 +707,21 @@ private fun inlineIssueSummary(item: FeatureDiagnostics): String? {
     if (item.comparison.state == Verification.STALE) {
         return stringResource(R.string.diagnostics_config_changed)
     }
-    if (item.comparison.state == Verification.UNKNOWN) {
+    if (item.comparison.state == Verification.UNKNOWN || item.comparison.state == Verification.PARTIAL) {
+        val unknownRow = item.comparison.rows.firstOrNull { it.state == Verification.UNKNOWN }
+        if (unknownRow != null) {
+            val field = unknownRow.key.substringAfter('/')
+            val reason = stringResource(observationProblemLabel(unknownRow.problem))
+            return "$field · $reason"
+        }
         return stringResource(R.string.diagnostics_unverified)
+    }
+    if (item.comparison.state == Verification.RESTRICTED) {
+        val restrictedRow = item.comparison.rows.firstOrNull { it.state == Verification.RESTRICTED }
+        if (restrictedRow != null && restrictedRow.problem.isNotEmpty()) {
+            return stringResource(observationProblemLabel(restrictedRow.problem))
+        }
+        return stringResource(R.string.diagnostics_restricted)
     }
     return null
 }
@@ -725,14 +761,14 @@ private fun verificationStateColor(state: Verification): Color = when (state) {
     Verification.MATCH, Verification.PARTIAL -> MaterialTheme.colorScheme.primary
     Verification.MISMATCH -> MaterialTheme.colorScheme.error
     Verification.STALE, Verification.UNKNOWN -> MaterialTheme.colorScheme.tertiary
-    Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
+    Verification.RESTRICTED, Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
         MaterialTheme.colorScheme.outline
 }
 
 @Composable
 private fun verificationPillTextColor(state: Verification): Color = when (state) {
     Verification.MISMATCH -> MaterialTheme.colorScheme.error
-    Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
+    Verification.RESTRICTED, Verification.NOT_RUN, Verification.DISABLED, Verification.NOT_APPLICABLE ->
         MaterialTheme.colorScheme.onSurfaceVariant
     else -> MaterialTheme.colorScheme.onSurface
 }
@@ -750,6 +786,7 @@ private fun verificationLabel(state: Verification) = when (state) {
     Verification.MATCH -> R.string.diagnostics_match
     Verification.PARTIAL -> R.string.diagnostics_partial
     Verification.MISMATCH -> R.string.diagnostics_mismatch
+    Verification.RESTRICTED -> R.string.diagnostics_restricted
     Verification.UNKNOWN -> R.string.diagnostics_unverified
     Verification.DISABLED -> R.string.diagnostics_disabled
     Verification.STALE -> R.string.diagnostics_config_changed
@@ -761,10 +798,25 @@ private fun verificationShortLabel(state: Verification) = when (state) {
     Verification.MATCH -> R.string.diagnostics_match
     Verification.PARTIAL -> R.string.diagnostics_partial
     Verification.MISMATCH -> R.string.diagnostics_mismatch
+    Verification.RESTRICTED -> R.string.diagnostics_restricted_short
     Verification.UNKNOWN -> R.string.diagnostics_unverified
     Verification.DISABLED -> R.string.diagnostics_feature_disabled
     Verification.STALE -> R.string.diagnostics_config_changed_short
     Verification.NOT_APPLICABLE -> R.string.diagnostics_no_rules_short
+}
+
+private fun observationProblemLabel(problem: String): Int = when (problem) {
+    ObservationProblems.PLATFORM_RESTRICTED -> R.string.diagnostics_problem_platform_restricted
+    ObservationProblems.PERMISSION_DENIED -> R.string.diagnostics_problem_permission_denied
+    ObservationProblems.UNSUPPORTED_HAL -> R.string.diagnostics_problem_unsupported_hal
+    ObservationProblems.FEATURE_OFF -> R.string.diagnostics_problem_feature_off
+    ObservationProblems.SENSOR_ABSENT -> R.string.diagnostics_problem_sensor_absent
+    ObservationProblems.NO_SIGNAL -> R.string.diagnostics_problem_no_signal
+    ObservationProblems.GMS_UNAVAILABLE -> R.string.diagnostics_problem_gms_unavailable
+    ObservationProblems.SLOT_ABSENT -> R.string.diagnostics_problem_slot_absent
+    ObservationProblems.TRUNCATED -> R.string.diagnostics_problem_truncated
+    ObservationProblems.INTERACTIVE_POLICY -> R.string.diagnostics_problem_interactive_policy
+    else -> R.string.diagnostics_no_observation
 }
 
 private fun problemLabel(problem: EvidenceProblem) = when (problem) {

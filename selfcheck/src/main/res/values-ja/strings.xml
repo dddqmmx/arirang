@@ -178,4 +178,7 @@
     <string name="self_check_select_none">クリア</string>
     <string name="self_check_observing_title">観測データを収集中…</string>
     <string name="self_check_observing_subtitle">Arirang へ結果を返却します</string>
+    <string name="self_check_clipboard_title">クリップボード読み取り</string>
+    <string name="self_check_nav_clipboard">クリップボード</string>
+    <string name="self_check_clipboard_empty">クリップボードは空またはブロックされました</string>
 </resources>

@@ -53,12 +53,19 @@ data class SelfCheckUiState(
  */
 class SelfCheckViewModel(
     checks: List<Check> = CheckRegistry.checks,
+    private val _windowFocused: MutableStateFlow<Boolean> = MutableStateFlow(false),
 ) : ViewModel() {
 
     private val runner = SelfCheckRunner(checks)
 
+    val windowFocused: StateFlow<Boolean> = _windowFocused.asStateFlow()
+
     private val _state = MutableStateFlow(SelfCheckUiState(sections = checks.map { SectionState(it) }))
     val state: StateFlow<SelfCheckUiState> = _state.asStateFlow()
+
+    fun setWindowFocus(hasFocus: Boolean) {
+        _windowFocused.value = hasFocus
+    }
 
     private var runJob: Job? = null
     private val liveJobs = mutableMapOf<Check, Job>()
